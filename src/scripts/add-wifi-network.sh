@@ -9,6 +9,44 @@ if [[ ! $NETWORK =~ ^network ]]; then
 	exit 1
 fi
 
+# Raspberry Pi OS Bookworm and later manage wifi with NetworkManager,
+# wpa_supplicant.conf is not read there.
+if systemctl is-active --quiet NetworkManager 2> /dev/null && command -v nmcli > /dev/null; then
+	WIFI_DEV=$(nmcli -t -f DEVICE,TYPE device status | awk -F: '$2=="wifi"{print $1; exit}')
+	WIFI_DEV=${WIFI_DEV:-wlan0}
+	CON_NAME="ratos-wifi"
+
+	if [ -n "$3" ]; then
+		if command -v raspi-config > /dev/null; then
+			raspi-config nonint do_wifi_country "$3" || true
+		else
+			iw reg set "$3" || true
+		fi
+	fi
+
+	# Replace the network previously supplied by the configurator, if any.
+	nmcli connection delete "$CON_NAME" > /dev/null 2>&1 || true
+
+	HIDDEN="no"
+	if [ "$5" = "hidden" ]; then
+		HIDDEN="yes"
+	fi
+
+	# The connection is only saved here. It's joined on the next boot,
+	# activating it now would tear down the hotspot the user is connected through.
+	if ! nmcli connection add type wifi ifname "$WIFI_DEV" con-name "$CON_NAME" \
+		ssid "$1" \
+		wifi.hidden "$HIDDEN" \
+		wifi-sec.key-mgmt wpa-psk \
+		wifi-sec.psk "$2" \
+		connection.autoconnect yes \
+		connection.autoconnect-priority 10 > /dev/null; then
+		echo "Failed to save wifi network"
+		exit 1
+	fi
+	exit 0
+fi
+
 # Add frequencies
 NETWORK=${NETWORK/"}"/"	scan_freq=$4
 }"}

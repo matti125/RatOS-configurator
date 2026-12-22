@@ -30,7 +30,12 @@ run_as_user() {
 
 # System package requirements for RatOS (read by Moonraker and scripts)
 # shellcheck disable=SC2034
-PKGLIST="python3-numpy python3-matplotlib curl git libopenblas-base"
+# libopenblas-base was replaced by libopenblas0 in Debian 12 (Bookworm).
+OPENBLAS_PKG="libopenblas-base"
+if command -v apt-cache > /dev/null 2>&1 && ! apt-cache policy libopenblas-base 2> /dev/null | grep -q "Candidate: [0-9]"; then
+    OPENBLAS_PKG="libopenblas0"
+fi
+PKGLIST="python3-numpy python3-matplotlib curl git ${OPENBLAS_PKG}"
 
 report_status()
 {
