@@ -24,12 +24,12 @@ source "$SCRIPT_DIR"/moonraker-ensure-policykit-rules.sh
 
 ensure_system_packages()
 {
-	log_info "Ensuring system packages from PKGLIST are installed" "ensure_system_packages"
+	log_info "Ensuring required system packages are installed" "ensure_system_packages"
 	report_status "Ensuring required system packages are installed"
 
-	if [ -z "${PKGLIST:-}" ]; then
-		log_error "PKGLIST is not defined; expected from ratos-common.sh" "ensure_system_packages" "PKGLIST_MISSING"
-		echo "PKGLIST is not defined; expected from ratos-common.sh"
+	if [ -z "${RATOS_SYSTEM_PACKAGES:-}" ]; then
+		log_error "RATOS_SYSTEM_PACKAGES is not defined; expected from ratos-common.sh" "ensure_system_packages" "PKGLIST_MISSING"
+		echo "RATOS_SYSTEM_PACKAGES is not defined; expected from ratos-common.sh"
 		return 1
 	fi
 
@@ -37,7 +37,7 @@ ensure_system_packages()
 	local -a pkgs missing
 	local pkg
 	# shellcheck disable=SC2206
-	pkgs=( $PKGLIST )
+	pkgs=( $RATOS_SYSTEM_PACKAGES )
 	missing=()
 	for pkg in "${pkgs[@]}"; do
 		if ! dpkg -s "$pkg" >/dev/null 2>&1; then

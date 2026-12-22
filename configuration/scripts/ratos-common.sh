@@ -28,14 +28,21 @@ run_as_user() {
     fi
 }
 
-# System package requirements for RatOS (read by Moonraker and scripts)
+# System package requirements for RatOS (read by Moonraker and scripts).
+# Moonraker reads the PKGLIST line as plain text without running this script,
+# so it must stay a literal list of package names.
 # shellcheck disable=SC2034
+PKGLIST="python3-numpy python3-matplotlib curl git"
+
+# OpenBLAS can't be listed above, its package name depends on the OS release:
 # libopenblas-base was replaced by libopenblas0 in Debian 12 (Bookworm).
 OPENBLAS_PKG="libopenblas-base"
-if command -v apt-cache > /dev/null 2>&1 && ! apt-cache policy libopenblas-base 2> /dev/null | grep -q "Candidate: [0-9]"; then
+if command -v apt-cache > /dev/null 2>&1 && ! apt-cache policy libopenblas-base 2> /dev/null | grep "Candidate: [0-9]" > /dev/null; then
     OPENBLAS_PKG="libopenblas0"
 fi
-PKGLIST="python3-numpy python3-matplotlib curl git ${OPENBLAS_PKG}"
+# Everything the RatOS install and update scripts make sure is installed.
+# shellcheck disable=SC2034
+RATOS_SYSTEM_PACKAGES="${PKGLIST} ${OPENBLAS_PKG}"
 
 report_status()
 {

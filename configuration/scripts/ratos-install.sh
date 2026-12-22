@@ -11,7 +11,7 @@ install_dependencies()
 {
     report_status "Installing RatOS dependencies"
     # shellcheck disable=SC2086
-    $SUDO apt-get update && $SUDO apt-get install -y $PKGLIST
+    $SUDO apt-get update && $SUDO apt-get install -y $RATOS_SYSTEM_PACKAGES
 }
 
 install_printer_config()
