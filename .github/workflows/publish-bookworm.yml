@@ -1,0 +1,66 @@
+# Builds the configurator from the bookworm-networkmanager branch and publishes it to
+# bookworm-deployment, in the same layout as publish-v2.1.x.yml (src/ built and renamed to app/).
+# Used by the Bookworm image build while these changes are not in v2.1.x yet.
+name: Publish to bookworm-deployment
+on:
+  push:
+    branches: ["bookworm-networkmanager"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    name: Build and Push
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bookworm-networkmanager
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18.x
+
+      - uses: pnpm/action-setup@v4
+        name: Install pnpm
+        with:
+          version: 9.1
+          run_install: false
+
+      - name: Install all dependencies
+        working-directory: ./src
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        working-directory: ./src
+        run: pnpm build
+
+      - name: Build cli
+        working-directory: ./src
+        run: pnpm build:cli
+
+      - name: Delete files not needed in deployment
+        working-directory: ./src
+        run: rm -rf __tests__ app pages components coverage data helpers hooks moonraker env recoil server utils zods test-setup.ts test-setup-global.ts vitest.config.mts tsconfig.vitest.json copy-files-from-to.json components.json postcss.config.js prettier.config.mjs tailwind.config.ts
+
+      - name: Rename src/ to app/
+        run: mv src app
+
+      - name: Modify .env file to fix paths pointing to src/
+        working-directory: ./app
+        run: sed -i 's|/src/scripts|/app/scripts|g' .env
+
+      - name: Publish to bookworm-deployment
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          folder: .
+          commit-message: Deployed ${{ github.sha }}
+          git-config-name: github-actions[bot]
+          git-config-email: 41898282+github-actions[bot]@users.noreply.github.com
+          branch: bookworm-deployment
