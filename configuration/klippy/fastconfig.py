@@ -36,7 +36,12 @@ class ImmutablePrinterConfigStatusWrapper(Mapping):
 	
 	def get_status(self, eventtime=None):
 		if not self._initialized:
-			raise RuntimeError(f"{self.name}: get_status called before initialization!")
+			# The snapshot is taken in the klippy:connect handler. API clients can
+			# query printer objects before that, for example while klippy is still
+			# waiting for an MCU serial port to appear after a firmware restart.
+			# Macros cannot run that early, so report an empty status instead of
+			# raising, which would shut klippy down.
+			return {}
 		return self
 	
 	def __deepcopy__(self, memo):
