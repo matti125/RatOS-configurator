@@ -853,6 +853,13 @@ class RatOS:
 		# a critical RatOS initialization order failure. We cannot continue safely.
 		# We don't just call CALCULATE_PRINTABLE_AREA here as this should never
 		# happen during normal operation, and the cause should be investigated.
+
+		# The macro objects are looked up in the klippy:connect handler. A status
+		# query can arrive before that, for example while klippy is still waiting
+		# for an MCU serial port to appear after a firmware restart.
+		if none_if_not_valid and (self.gm_calculate_printable_area is None or self.gm_ratos is None):
+			return (None, None)
+
 		cpa_done = bool(self.gm_calculate_printable_area.variables['calculated'])
 		if not cpa_done:
 			if none_if_not_valid:
