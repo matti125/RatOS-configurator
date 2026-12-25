@@ -17,6 +17,26 @@
 from collections.abc import Mapping
 import copy
 
+class ImmutableStatus(dict):
+	# The status object handed to klippy. It has to be a real dict: klippy's
+	# API server encodes status results with a JSON encoder that only accepts
+	# dicts, and newer versions call copy() on the result and modify the copy
+	# (dict.copy() returns a plain, mutable dict). It keeps the singleton-like
+	# copy semantics that make `printer.fastconfig` cheap to use in macros.
+
+	def __deepcopy__(self, memo):
+		memo[id(self)] = self
+		return self
+
+	def __copy__(self):
+		return self
+
+	def _immutable(self, *args, **kwargs):
+		raise TypeError("fastconfig status is immutable")
+
+	__setitem__ = __delitem__ = _immutable
+	clear = pop = popitem = setdefault = update = _immutable
+
 class ImmutablePrinterConfigStatusWrapper(Mapping):
 
 	def __init__(self, config):
@@ -32,6 +52,7 @@ class ImmutablePrinterConfigStatusWrapper(Mapping):
 		self._immutable_status = copy.deepcopy(pconfig.get_status(eventtime))
 		self._immutable_status.pop('save_config_pending', None)
 		self._immutable_status.pop('save_config_pending_items', None)
+		self._status = ImmutableStatus(self._immutable_status)
 		self._initialized = True
 	
 	def get_status(self, eventtime=None):
@@ -42,7 +63,7 @@ class ImmutablePrinterConfigStatusWrapper(Mapping):
 			# Macros cannot run that early, so report an empty status instead of
 			# raising, which would shut klippy down.
 			return {}
-		return self
+		return self._status
 	
 	def __deepcopy__(self, memo):
 		if id(self) in memo:
@@ -53,7 +74,7 @@ class ImmutablePrinterConfigStatusWrapper(Mapping):
 	
 	def __copy__(self):
 		return self
-	
+
 	def __getitem__(self, key):
 		return self._immutable_status[key]
 
