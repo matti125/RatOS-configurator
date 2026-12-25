@@ -9,6 +9,27 @@ import logging
 import stepper
 from . import idex_modes
 
+# Klipper reworked the kinematics interfaces this file builds on (stepper
+# kinematics allocation, idex_modes, homing state, toolhead.Coord). This is
+# true for the Klipper versions with the reworked interfaces; both are supported.
+NEW_KLIPPER_API = not hasattr(idex_modes.DualCarriagesRail, 'get_rail')
+
+# Make stepper follow x + sign * y (sign is +1 or -1)
+def setup_xy_itersolve(mcu_stepper, sign):
+    if NEW_KLIPPER_API:
+        mcu_stepper.setup_itersolve('cartesian_stepper_alloc', 1., sign, 0.)
+    else:
+        mcu_stepper.setup_itersolve(
+            'corexy_stepper_alloc', b'+' if sign > 0 else b'-')
+
+# Make all steppers of a rail follow a single axis
+def setup_axis_itersolve(rail, axis):
+    if NEW_KLIPPER_API:
+        rail.setup_itersolve('cartesian_stepper_alloc',
+                             *[1. if a == axis else 0. for a in 'xyz'])
+    else:
+        rail.setup_itersolve('cartesian_stepper_alloc', axis.encode())
+
 # The hybrid-corexy kinematic is also known as Markforged kinematics
 class RatOSHybridCoreXYKinematics:
     def __init__(self, toolhead, config):
@@ -22,23 +43,22 @@ class RatOSHybridCoreXYKinematics:
                       for n in 'xyz']
         for s in self.rails[0].get_steppers():
             self.rails[1].get_endstops()[0][0].add_stepper(s)
-        if self.inverted == False:
-            self.rails[0].steppers[0].setup_itersolve('corexy_stepper_alloc', b'-')
-            if len(self.rails[0].steppers)==2:
-                self.rails[0].steppers[1].setup_itersolve('corexy_stepper_alloc', b'+')
-            if len(self.rails[0].steppers)>2:
-                raise self.error("Unexpected stepper configuration")
-        else:
-            self.rails[0].steppers[0].setup_itersolve('corexy_stepper_alloc', b'+')
-            if len(self.rails[0].steppers)==2:
-                self.rails[0].steppers[1].setup_itersolve('corexy_stepper_alloc', b'-')
-            if len(self.rails[0].steppers)>2:
-                raise self.error("Unexpected stepper configuration")
-        self.rails[1].setup_itersolve('cartesian_stepper_alloc', b'y')
-        self.rails[2].setup_itersolve('cartesian_stepper_alloc', b'z')
+        if len(self.rails[0].steppers) > 2:
+            raise config.error("Unexpected stepper configuration")
+        # The first stepper follows x - y, an optional second one x + y
+        # (the other way around when inverted)
+        sign = 1. if self.inverted else -1.
+        for i, s in enumerate(self.rails[0].steppers):
+            setup_xy_itersolve(s, sign if i == 0 else -sign)
+        setup_axis_itersolve(self.rails[1], 'y')
+        setup_axis_itersolve(self.rails[2], 'z')
         ranges = [r.get_range() for r in self.rails]
-        self.axes_min = toolhead.Coord(*[r[0] for r in ranges], e=0.)
-        self.axes_max = toolhead.Coord(*[r[1] for r in ranges], e=0.)
+        if NEW_KLIPPER_API:
+            self.axes_min = toolhead.Coord([r[0] for r in ranges])
+            self.axes_max = toolhead.Coord([r[1] for r in ranges])
+        else:
+            self.axes_min = toolhead.Coord(*[r[0] for r in ranges], e=0.)
+            self.axes_max = toolhead.Coord(*[r[1] for r in ranges], e=0.)
         self.dc_module = None
         if config.has_section('dual_carriage'):
             dc_config = config.getsection('dual_carriage')
@@ -48,29 +68,31 @@ class RatOSHybridCoreXYKinematics:
             self.rails.append(stepper.LookupMultiRail(dc_config))
             for s in self.rails[3].get_steppers():
                 self.rails[1].get_endstops()[0][0].add_stepper(s)
-            if self.inverted == False:
-                self.rails[3].steppers[0].setup_itersolve('corexy_stepper_alloc', b'+')
-                if len(self.rails[3].steppers)==2:
-                    self.rails[3].steppers[1].setup_itersolve('corexy_stepper_alloc', b'-')
-                if len(self.rails[3].steppers)>2:
-                    raise self.error("Unexpected stepper configuration")
+            if len(self.rails[3].steppers) > 2:
+                raise config.error("Unexpected stepper configuration")
+            # The second carriage mirrors the first: x + y, then x - y
+            for i, s in enumerate(self.rails[3].steppers):
+                setup_xy_itersolve(s, -sign if i == 0 else sign)
+            if NEW_KLIPPER_API:
+                self.dc_module = idex_modes.DualCarriages(
+                        self.printer, [self.rails[0]], [self.rails[3]],
+                        axes=[0], safe_dist=[dc_config.getfloat(
+                            'safe_distance', None, minval=0.)])
             else:
-                self.rails[3].steppers[0].setup_itersolve('corexy_stepper_alloc', b'-')
-                if len(self.rails[3].steppers)==2:
-                    self.rails[3].steppers[1].setup_itersolve('corexy_stepper_alloc', b'+')
-                if len(self.rails[3].steppers)>2:
-                    raise self.error("Unexpected stepper configuration")
-            dc_rail_0 = idex_modes.DualCarriagesRail(
-                    self.rails[0], axis=0, active=True)
-            dc_rail_1 = idex_modes.DualCarriagesRail(
-                    self.rails[3], axis=0, active=False)
-            self.dc_module = idex_modes.DualCarriages(
-                    dc_config, dc_rail_0, dc_rail_1, axis=0)
+                dc_rail_0 = idex_modes.DualCarriagesRail(
+                        self.rails[0], axis=0, active=True)
+                dc_rail_1 = idex_modes.DualCarriagesRail(
+                        self.rails[3], axis=0, active=False)
+                self.dc_module = idex_modes.DualCarriages(
+                        dc_config, dc_rail_0, dc_rail_1, axis=0)
         for s in self.get_steppers():
             s.set_trapq(toolhead.get_trapq())
-            toolhead.register_step_generator(s.generate_steps)
-        self.printer.register_event_handler("stepper_enable:motor_off",
-                                                    self._motor_off)
+            if not NEW_KLIPPER_API:
+                toolhead.register_step_generator(s.generate_steps)
+        if not NEW_KLIPPER_API:
+            # Newer Klipper calls clear_homing_state() instead
+            self.printer.register_event_handler("stepper_enable:motor_off",
+                                                self._motor_off)
         # Setup boundary checks
         max_velocity, max_accel = toolhead.get_max_velocity()
         self.max_z_velocity = config.getfloat(
@@ -102,12 +124,23 @@ class RatOSHybridCoreXYKinematics:
     def set_position(self, newpos, homing_axes):
         for i, rail in enumerate(self.rails):
             rail.set_position(newpos)
-            for axis in homing_axes:
-                if self.dc_module and axis == self.dc_module.axis:
-                    rail = self.dc_module.get_primary_rail().get_rail()
+        for axis in homing_axes:
+            if not isinstance(axis, int):
+                # Newer Klipper passes axis names ("xyz") instead of indexes
+                axis = "xyz".index(axis)
+            rail = None
+            if self.dc_module and axis == 0:
+                if NEW_KLIPPER_API:
+                    rail = self.dc_module.get_primary_rail(axis)
                 else:
-                    rail = self.rails[axis]
-                self.limits[axis] = rail.get_range()
+                    rail = self.dc_module.get_primary_rail().get_rail()
+            if rail is None:
+                rail = self.rails[axis]
+            self.limits[axis] = rail.get_range()
+    def clear_homing_state(self, clear_axes):
+        for axis, axis_name in enumerate("xyz"):
+            if axis_name in clear_axes:
+                self.limits[axis] = (1.0, -1.0)
     def note_z_not_homed(self):
         # Helper for Safe Z Home
         self.limits[2] = (1.0, -1.0)
@@ -126,10 +159,13 @@ class RatOSHybridCoreXYKinematics:
     def home(self, homing_state):
         for axis in homing_state.get_axes():
             if self.dc_module is not None and axis == 0:
-                self.dc_module.home(homing_state)
+                if NEW_KLIPPER_API:
+                    self.dc_module.home(homing_state, axis)
+                else:
+                    self.dc_module.home(homing_state)
             else:
                 self.home_axis(homing_state, axis, self.rails[axis])
-    def _motor_off(self, print_time):
+    def _motor_off(self, print_time=None):
         self.limits = [(1.0, -1.0)] * 3
     def _check_endstops(self, move):
         end_pos = move.end_pos

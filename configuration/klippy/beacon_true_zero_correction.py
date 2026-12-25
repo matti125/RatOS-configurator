@@ -247,7 +247,7 @@ class BeaconTrueZeroCorrection:
 	def _get_nozzle_diameter(self):
 		extruder_name = 'extruder'
 
-		if self.dual_carriage and self.dual_carriage.dc[1].mode.lower() == 'primary':
+		if self.dual_carriage and self.dual_carriage.get_status()['carriage_1'].lower() == 'primary':
 			extruder_name = 'extruder1'
 
 		extruder = self.printer.lookup_object(extruder_name)
