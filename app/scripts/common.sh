@@ -13,8 +13,11 @@ report_status()
 
 update_package_managers()
 {
-    report_status "Updating npm and pnpm..."
-    npm update -g npm pnpm
+    report_status "Updating pnpm..."
+    # Stay on pnpm 9: pnpm 10 and later ignore the "pnpm.overrides" field in
+    # package.json and then refuse to install or start with the frozen lockfile.
+    # npm is left as it is, newer npm releases no longer support Node 18.
+    npm install -g pnpm@9
 }
 
 install_or_update_service_file()
@@ -72,7 +75,7 @@ pnpm_install() {
 ensure_pnpm_installation() {
 	if ! which pnpm &> /dev/null; then
 		report_status "Installing pnpm"
-		npm install -g pnpm
+		npm install -g pnpm@9
 		# remove old node modules
 		rm -rf "$SRC_DIR/node_modules"
 		pnpm_install
