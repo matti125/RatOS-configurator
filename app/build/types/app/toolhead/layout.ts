@@ -1,4 +1,4 @@
-// File: /home/runner/work/RatOS-configurator/RatOS-configurator/src/app/toolhead/layout.tsx
+// File: /w/src/app/toolhead/layout.tsx
 import * as entry from '../../../../app/toolhead/layout.js'
 import type { ResolvingMetadata } from 'next/dist/lib/metadata/types/metadata-interface.js'
 

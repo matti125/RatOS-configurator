@@ -1533,7 +1533,7 @@ class CotemporalProbingHelper:
 
 				if contact_force_multi or contact_reference_z is None:
 					contact_cmd = self._get_probe_command(gcmd, ProbeCommandKind.CONTACT_MULTI)
-					def contact_cb(_, positions):
+					def contact_cb(positions):
 						nonlocal contact_z, contact_complete
 						if len(positions) != 1:
 							raise RatOSBeaconMeshError(f"Expected exactly one position from contact probe, got {len(positions)}")
@@ -1542,7 +1542,7 @@ class CotemporalProbingHelper:
 						return "done"
 				else:
 					contact_cmd = self._get_probe_command(gcmd, ProbeCommandKind.CONTACT_SINGLE)
-					def contact_cb(_, positions):
+					def contact_cb(positions):
 						nonlocal contact_z, contact_complete, contact_force_multi
 						if len(positions) != 1:
 							raise RatOSBeaconMeshError(f"Expected exactly one position from contact probe, got {len(positions)}")
@@ -1590,7 +1590,7 @@ class CotemporalProbingHelper:
 
 			proximity_cmd = self._get_probe_command(gcmd, ProbeCommandKind.PROXIMITY)
 
-			def proximity_cb(_, positions):
+			def proximity_cb(positions):
 				nonlocal proximity_z
 				if len(positions) != 1:
 					raise RatOSBeaconMeshError(f"Expected exactly one position from proximity probe, got {len(positions)}")
@@ -1631,11 +1631,14 @@ class CotemporalProbingHelper:
 
 		return contact_z, proximity_z
 
-	def _call_probe_finalize(self, offsets, positions):
+	def _call_probe_finalize(self, *args):
+		# Klipper passes (offsets, positions), newer versions only (positions).
+		# Either way, index 2 of each position is the Z of the bed.
+		positions = args[-1]
 		if self._probe_finalize is None:
 			raise RatOSBeaconMeshError("_probe_finalize callback is not set")
 
-		return self._probe_finalize(offsets, positions)
+		return self._probe_finalize(positions)
 
 	def _get_probe_command(self, gcmd, kind: ProbeCommandKind):
 		#PROBE PROBE_METHOD=contact PROBE_SPEED=3 LIFT_SPEED=15 SAMPLES=5 SAMPLE_RETRACT_DIST=3 SAMPLES_TOLERANCE=0.005 SAMPLES_TOLERANCE_RETRIES=10 SAMPLES_RESULT=median

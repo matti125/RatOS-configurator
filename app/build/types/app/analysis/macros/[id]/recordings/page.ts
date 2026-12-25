@@ -1,4 +1,4 @@
-// File: /home/runner/work/RatOS-configurator/RatOS-configurator/src/app/analysis/macros/[id]/recordings/page.tsx
+// File: /w/src/app/analysis/macros/[id]/recordings/page.tsx
 import * as entry from '../../../../../../../app/analysis/macros/[id]/recordings/page.js'
 import type { ResolvingMetadata } from 'next/dist/lib/metadata/types/metadata-interface.js'
 

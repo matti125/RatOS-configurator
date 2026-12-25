@@ -38,8 +38,13 @@ class RatOSDualCarriageExtras:
 		self.ratos = self.printer.lookup_object('ratos')
 		self.gm_ratos = self.printer.lookup_object('gcode_macro RatOS')
 		self.dual_carriage = self.printer.lookup_object("dual_carriage")
-		self.dc_axis_index = self.dual_carriage.axis
-		self.dc_axis_name = {0: 'x', 1: 'y'}[self.dual_carriage.axis]
+		# Newer Klipper supports dual carriages on several axes (get_axes());
+		# RatOS only ever has one.
+		if hasattr(self.dual_carriage, 'get_axes'):
+			self.dc_axis_index = self.dual_carriage.get_axes()[0]
+		else:
+			self.dc_axis_index = self.dual_carriage.axis
+		self.dc_axis_name = {0: 'x', 1: 'y'}[self.dc_axis_index]
 
 		self._register_commands()
 		self._register_command_overrides()
@@ -54,8 +59,15 @@ class RatOSDualCarriageExtras:
 		self.gcode.register_command('RESET_Y_MAX_ADJUSTMENT', self.cmd_RESET_Y_MAX_ADJUSTMENT, desc=self.desc_RESET_Y_MAX_ADJUSTMENT)
 
 	def _register_command_overrides(self):
+		# Newer Klipper refuses MODE=COPY and MODE=MIRROR unless the other carriage is already
+		# PRIMARY, where older versions made carriage 0 PRIMARY implicitly. The override keeps
+		# the older behaviour, which the RatOS macros rely on.
+		self._needs_implicit_primary = hasattr(self.dual_carriage, 'get_dc_rail_wrapper')
+		if self.auto_align_on_mode_change or self._needs_implicit_primary:
+			self._original_set_dual_carriage_cmd = self._override_command(
+				'SET_DUAL_CARRIAGE', self.override_SET_DUAL_CARRIAGE,
+				desc_suffix=self.desc_suffix_SET_DUAL_CARRIAGE if self.auto_align_on_mode_change else None)
 		if self.auto_align_on_mode_change:
-			self._original_set_dual_carriage_cmd = self._override_command('SET_DUAL_CARRIAGE', self.override_SET_DUAL_CARRIAGE, desc_suffix=self.desc_suffix_SET_DUAL_CARRIAGE)
 			logging.info(f"{self.name}: auto_align_on_mode_change is enabled: toolhead will be aligned to kinematic position on {self.dc_axis_name.upper()} axis before changing dual carriage mode to prevent {self.dc_axis_name}-offset drift. Use SKIP_ALIGN=1 with SET_DUAL_CARRIAGE to skip the alignment if needed.")
 		else:
 			logging.info(f"{self.name}: auto_align_on_mode_change is disabled: toolhead will not be automatically aligned to kinematic position before changing dual carriage mode. This may result in {self.dc_axis_name}-offset drift between toolheads. Use auto_align_on_mode_change: True to enable automatic alignment.")
@@ -90,6 +102,12 @@ class RatOSDualCarriageExtras:
 		skip_align = gcmd.get('SKIP_ALIGN', '').lower() in ('true', 'yes', '1')
 		if self.auto_align_on_mode_change and not skip_align:
 			self._align_to_kinematic_position(self.dc_axis_name)
+		if self._needs_implicit_primary and gcmd.get('MODE', 'PRIMARY').upper() in ('COPY', 'MIRROR') \
+				and gcmd.get('CARRIAGE', '').strip() == '1':
+			dc = self.dual_carriage
+			primary = dc.primary_rails[0]
+			if primary.mode != 'PRIMARY':
+				dc.activate_dc_mode(primary, 'PRIMARY')
 		self._original_set_dual_carriage_cmd(gcmd)
 
 	def _align_to_kinematic_position(self, axis_name):
