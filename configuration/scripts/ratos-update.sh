@@ -74,8 +74,11 @@ ensure_pip_requirements()
 	log_info "Ensuring Python pip requirements are installed in KLIPPER_ENV" "ensure_pip_requirements"
 	report_status "Installing Python requirements into Klipper env"
 
-	local req_file py_bin pip_bin
+	local req_file klipper_req_file py_bin pip_bin
 	req_file="${SCRIPT_DIR}/../klippy/requirements.txt"
+	# Klipper's own requirements. Moonraker installs these when it updates Klipper,
+	# but not after klipper-fork-migration.sh switches the Klipper source.
+	klipper_req_file="${KLIPPER_DIR}/scripts/klippy-requirements.txt"
 	py_bin="${KLIPPER_ENV}/bin/python"
 	pip_bin="${KLIPPER_ENV}/bin/pip"
 
@@ -124,12 +127,22 @@ ensure_pip_requirements()
 		fi
 	done < "$req_file"
 
+	# Install Klipper's and RatOS's requirements in one pip run, so that pip resolves
+	# them together (for example Kalico's numpy pin and RatOS's pygam pin).
+	local -a req_args=()
+	if [ -f "$klipper_req_file" ]; then
+		req_args+=(-r "$klipper_req_file")
+	else
+		log_warn "Klipper requirements file not found: $klipper_req_file" "ensure_pip_requirements" "KLIPPER_REQUIREMENTS_FILE_MISSING"
+	fi
+	req_args+=(-r "$req_file")
+
 	# Install requirements with verbose output to capture what gets installed
-	log_info "Installing pip requirements from $req_file..." "ensure_pip_requirements"
-	echo "Installing pip requirements from $req_file..."
+	log_info "Installing pip requirements: ${req_args[*]}" "ensure_pip_requirements"
+	echo "Installing pip requirements: ${req_args[*]}"
 	
 	local install_output install_result
-	install_output=$(run_as_user "${RATOS_USERNAME}" "$py_bin" -m pip install -r "$req_file" 2>&1)
+	install_output=$(run_as_user "${RATOS_USERNAME}" "$py_bin" -m pip install "${req_args[@]}" 2>&1)
 	install_result=$?
 	
 	if [[ $install_result -ne 0 ]]; then
@@ -529,13 +542,21 @@ symlink_extensions()
 # - Unsupported repository sources (fatal error)
 # - All edge cases including detached HEAD, uncommitted changes, etc.
 #
+# The RatOS fork is based on Kalico (RATOS_FORK_URL in klipper-fork-migration.sh). When the
+# migration changes the Klipper commit, KLIPPER_SOURCE_CHANGED is set so that
+# flash_mcus_after_klipper_source_change flashes connected MCUs at the end of the update.
+#
 # RETURN CODES:
 #   0 - Success: Migration completed successfully or was not needed
 #   1+ - Error: Migration failed (specific error codes from migration script)
 #
+KLIPPER_SOURCE_CHANGED=false
 ensure_klipper_fork_migration()
 {
 	log_info "Ensuring Klipper repository is properly configured..." "ensure_klipper_migration"
+
+	local head_before head_after
+	head_before=$(run_as_user "${RATOS_USERNAME}" git -C "$KLIPPER_DIR" rev-parse HEAD 2>/dev/null || echo "")
 
 	# Delegate all repository validation and migration logic to the dedicated script
 	# The migration script handles all scenarios comprehensively:
@@ -550,7 +571,44 @@ ensure_klipper_fork_migration()
 		return $code
 	fi
 
+	head_after=$(run_as_user "${RATOS_USERNAME}" git -C "$KLIPPER_DIR" rev-parse HEAD 2>/dev/null || echo "")
+	if [[ -n "$head_after" ]] && [[ "$head_after" != "$head_before" ]]; then
+		log_info "Klipper source changed from ${head_before:-unknown} to $head_after." "ensure_klipper_migration"
+		KLIPPER_SOURCE_CHANGED=true
+	fi
+
 	log_info "Klipper repository configuration verified successfully!" "ensure_klipper_migration"
+	return 0
+}
+
+# flash_mcus_after_klipper_source_change() - Flashes connected MCUs after a Klipper migration
+#
+# Moonraker's Klipper updates flash MCUs through Klipper's post-merge hook, but the migration
+# switches commits with checkout and reset, which doesn't run that hook. Run the same script
+# here so MCU firmware matches the new Klipper source. Flashing restarts the Klipper service,
+# so this runs after the Python requirements and extensions for the new source are in place.
+#
+# A board that fails to flash doesn't fail the update. flash-path.sh logs a warning naming the
+# board, and this function warns when a board is left in DFU mode, which also covers boards
+# that are flashed by other scripts.
+#
+# RETURN CODES:
+#   0 - Always
+#
+flash_mcus_after_klipper_source_change()
+{
+	if [[ "$KLIPPER_SOURCE_CHANGED" != true ]]; then
+		return 0
+	fi
+	log_info "Flashing connected MCUs for the new Klipper source..." "flash_mcus"
+	if ! "$SCRIPT_DIR"/klipper-mcu-update.sh; then
+		log_warn "Updating MCUs after the Klipper source change failed. Flash them from the RatOS configurator before printing." "flash_mcus" "KLIPPER_MCU_UPDATE_FAILED"
+	fi
+	local dfu_devices
+	dfu_devices=$(lsusb | grep -c "0483:df11")
+	if [[ "$dfu_devices" -gt 0 ]]; then
+		log_warn "$dfu_devices board(s) are still in DFU mode (USB ID 0483:df11) after flashing. Flash them from the RatOS configurator before printing." "flash_mcus" "MCU_LEFT_IN_DFU"
+	fi
 	return 0
 }
 
@@ -581,6 +639,7 @@ main() {
 	remove_old_postprocessor || exit_code=1
 	verify_registered_extensions || exit_code=1
 	symlink_extensions || exit_code=1
+	flash_mcus_after_klipper_source_change || exit_code=1
 	update_beacon_fw || exit_code=1
 
 	# Re-enable exit on error for cleanup

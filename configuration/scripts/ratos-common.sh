@@ -259,6 +259,44 @@ EOF
 	echo "RatOS git hooks has successfully been whitelisted!"
 }
 
+# klipper_ships_module() - Succeeds when the Klipper repository provides a module itself
+#
+# RatOS only ever adds untracked symlinks to the Klipper repository, so a tracked path means
+# Klipper ships its own module with that name (for example Kalico's
+# klippy/extras/gcode_shell_command.py). Asking git instead of looking at the file still works
+# after an earlier configurator version removed the module.
+#
+# PARAMETERS:
+#   $1 - Path relative to KLIPPER_DIR
+klipper_ships_module()
+{
+	run_as_user "${RATOS_USERNAME}" git -C "$KLIPPER_DIR" ls-files --error-unmatch -- "$1" >/dev/null 2>&1
+}
+
+# clean_up_retired_module() - Leaves the path of a retired extension as Klipper has it
+#
+# ratos-update.sh runs while the previous configurator server still handles `ratos extensions`
+# commands. Versions before the Kalico switch unregister an extension by deleting whatever is at
+# its path, which removes a module that Klipper tracks, and they leave a dangling symlink when
+# the extension's file is gone. Restore tracked modules from git and remove dangling symlinks.
+#
+# PARAMETERS:
+#   $1 - Path relative to KLIPPER_DIR
+clean_up_retired_module()
+{
+	local module="$1"
+	local file="${KLIPPER_DIR}/${module}"
+	if klipper_ships_module "$module"; then
+		if ! run_as_user "${RATOS_USERNAME}" git -C "$KLIPPER_DIR" diff --quiet -- "$module"; then
+			echo "Restoring $module from the Klipper repository..."
+			run_as_user "${RATOS_USERNAME}" git -C "$KLIPPER_DIR" checkout -- "$module"
+		fi
+	elif [ -L "$file" ] && [ ! -e "$file" ]; then
+		echo "Removing dangling symlink $module..."
+		rm -f "$file"
+	fi
+}
+
 verify_registered_extensions()
 {
     report_status "Verifying registered Klipper extensions..."
@@ -270,7 +308,7 @@ verify_registered_extensions()
         ["beacon"]=$(realpath "${BEACON_DIR}/beacon.py")
         ["gcode_shell_extension"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/gcode_shell_command.py")
         ["ratos_homing_extension"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/ratos_homing.py")
-		["linear_movement_analysis"]=$(realpath "${RATOS_USER_HOME}/klipper_linear_movement_analysis/linear_movement_vibrations.py")
+		["linear_movement_analysis"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/linear_movement_vibrations.py")
         ["z_offset_probe_extension"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/z_offset_probe.py")
         ["resonance_generator_extension"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/resonance_generator.py")
         ["ratos_extension"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/ratos.py")
@@ -287,6 +325,15 @@ verify_registered_extensions()
 		["ratos_hybrid_corexy"]=$(realpath "${RATOS_PRINTER_DATA_DIR}/config/RatOS/klippy/kinematics/ratos_hybrid_corexy.py")
 	)
 
+	# Extensions that RatOS no longer uses, with their paths relative to KLIPPER_DIR. Any that
+	# are still registered get unregistered, and their paths are cleaned up.
+	declare -A retired_extensions=()
+	# Kalico ships its own gcode_shell_command module, which takes the same options as
+	# RatOS's copy. Only use RatOS's copy when the Klipper repository doesn't provide one.
+	if klipper_ships_module "klippy/extras/gcode_shell_command.py"; then
+		unset 'expected_extensions[gcode_shell_extension]'
+		retired_extensions["gcode_shell_extension"]="klippy/extras/gcode_shell_command.py"
+	fi
 	declare -A expected_moonraker_extensions=(
 		["timelapse"]=$(realpath "${RATOS_USER_HOME}/moonraker-timelapse/component/timelapse.py")
 	)
@@ -315,6 +362,12 @@ verify_registered_extensions()
         if [[ "$line" =~ [[:space:]]*([A-Za-z0-9_]+)[[:space:]]*-\>[[:space:]]*([^[:space:]].+)[[:space:]]*$ ]]; then
             ext_name="${BASH_REMATCH[1]}"
             filepath="${BASH_REMATCH[2]}"
+			# Unregister extensions that RatOS no longer uses
+			if [[ "$extension_type" == "klipper" ]] && [[ -v retired_extensions["$ext_name"] ]]; then
+				echo "Unregistering retired klipper extension $ext_name..."
+				ratos extensions unregister klipper "$ext_name"
+				continue
+			fi
 
 			# Check if it's a kinematics extension
 			if [[ -v kinematics_extensions["$ext_name"] ]]; then
@@ -369,6 +422,10 @@ verify_registered_extensions()
 			fi
         fi
     done < <(ratos extensions list --non-interactive)
+
+	for ext_name in "${!retired_extensions[@]}"; do
+		clean_up_retired_module "${retired_extensions[$ext_name]}"
+	done
 
     # Check for missing expected extensions
     for ext_name in "${!expected_extensions[@]}"; do
