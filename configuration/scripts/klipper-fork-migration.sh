@@ -163,12 +163,13 @@ run_git() {
 
 # Migration constants (readonly to prevent accidental modification)
 readonly OFFICIAL_KLIPPER_URL="https://github.com/Klipper3d/klipper.git"
-readonly RATOS_FORK_URL="https://github.com/Rat-OS/klipper.git"
+readonly RATOS_FORK_URL="https://github.com/matti125/klipper.git"
 readonly DEPRECATED_FORK_URLS=(
 	"https://github.com/tg73/klipper.git" # tg73 fork sometimes used during development
+	"https://github.com/Rat-OS/klipper.git" # RatOS fork of the 2024-12 Klipper, replaced by the mainline port
 )
 readonly RATOS_FORK_REMOTE="ratos-fork"
-readonly TARGET_BRANCH="ratos/v2.1.x"
+readonly TARGET_BRANCH="ratos/mainline"
 readonly MOONRAKER_CONF_PATH="$SCRIPT_DIR/../moonraker.conf"
 
 # extract_target_commit_from_moonraker() - Dynamically extracts klipper pinned_commit from moonraker.conf
