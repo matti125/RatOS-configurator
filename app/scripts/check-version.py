@@ -7,15 +7,19 @@
 import sys
 import os
 KLIPPER_DIR = os.path.abspath(os.environ['KLIPPER_DIR'])
-sys.path.append(os.path.join(KLIPPER_DIR, "klippy"))
 import argparse
 import logging
 import time
 import traceback
-import reactor
-import serialhdl
-import clocksync
-import mcu
+if os.path.exists(os.path.join(KLIPPER_DIR, "klippy", "__init__.py")):
+    # Kalico: klippy is a package
+    sys.path.insert(0, KLIPPER_DIR)
+    from klippy import clocksync, reactor, serialhdl
+else:
+    sys.path.append(os.path.join(KLIPPER_DIR, "klippy"))
+    import reactor
+    import serialhdl
+    import clocksync
 
 ###########################################################
 #
@@ -56,6 +60,24 @@ class VersionCheckError(Exception):
 
 class MCUConfigError(VersionCheckError):
     pass
+
+# Wrapper around query commands. Same as in Klipper's scripts/spi_flash/spi_flash.py:
+# mcu.CommandQueryWrapper can not be used, as newer Klipper needs a full MCU object for it.
+class CommandQueryWrapper:
+    def __init__(self, serial, msgformat, respformat, oid=None):
+        self._serial = serial
+        self._cmd = serial.get_msgparser().lookup_command(msgformat)
+        serial.get_msgparser().lookup_command(respformat)
+        self._response = respformat.split()[0]
+        self._oid = oid
+        self._cmd_queue = serial.get_default_command_queue()
+
+    def send(self, data=(), minclock=0, reqclock=0):
+        cmds = [self._cmd.encode(data)]
+        xh = serialhdl.SerialRetryCommand(
+            self._serial, self._response, self._oid)
+        reqclock = max(minclock, reqclock)
+        return xh.get_response(cmds, self._cmd_queue, minclock, reqclock)
 
 class MCUConnection:
     def __init__(self, k_reactor, device, baud):
@@ -130,7 +152,7 @@ class MCUConnection:
         # Iterate through backwards compatible response strings
         for response in GET_CFG_RESPONSES:
             try:
-                get_cfg_cmd = mcu.CommandQueryWrapper(
+                get_cfg_cmd = CommandQueryWrapper(
                     self._serial, GET_CFG_CMD, response)
                 break
             except Exception as err:
