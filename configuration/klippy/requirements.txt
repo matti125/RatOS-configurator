@@ -1,2 +1,4 @@
 # This file lists the Python package dependencies for RatOS Klipper extensions
-pygam==0.9.1
+# Kalico needs numpy 2, which pygam 0.9 and the scipy it pulls in do not support.
+pygam==0.12.0
+scipy>=1.13
