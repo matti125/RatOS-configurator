@@ -6,17 +6,24 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
-import stepper
+import stepper, chelper
 from . import idex_modes
 
-# Klipper reworked the kinematics interfaces this file builds on (stepper
-# kinematics allocation, idex_modes, homing state, toolhead.Coord). This is
-# true for the Klipper versions with the reworked interfaces; both are supported.
-NEW_KLIPPER_API = not hasattr(idex_modes.DualCarriagesRail, 'get_rail')
+# Klipper's interfaces to the kinematics changed over time, and the Klipper
+# forks adopted the changes one by one, so each one is detected on its own.
+
+# idex_modes takes lists of rails and the axis is passed to its methods
+NEW_IDEX_API = not hasattr(idex_modes.DualCarriagesRail, 'get_rail')
+
+# cartesian_stepper_alloc() takes one coefficient per axis instead of a name
+def _has_coefficient_itersolve():
+    ffi_main, ffi_lib = chelper.get_ffi()
+    return len(ffi_main.typeof(ffi_lib.cartesian_stepper_alloc).args) == 3
+COEFFICIENT_ITERSOLVE = _has_coefficient_itersolve()
 
 # Make stepper follow x + sign * y (sign is +1 or -1)
 def setup_xy_itersolve(mcu_stepper, sign):
-    if NEW_KLIPPER_API:
+    if COEFFICIENT_ITERSOLVE:
         mcu_stepper.setup_itersolve('cartesian_stepper_alloc', 1., sign, 0.)
     else:
         mcu_stepper.setup_itersolve(
@@ -24,11 +31,18 @@ def setup_xy_itersolve(mcu_stepper, sign):
 
 # Make all steppers of a rail follow a single axis
 def setup_axis_itersolve(rail, axis):
-    if NEW_KLIPPER_API:
+    if COEFFICIENT_ITERSOLVE:
         rail.setup_itersolve('cartesian_stepper_alloc',
                              *[1. if a == axis else 0. for a in 'xyz'])
     else:
         rail.setup_itersolve('cartesian_stepper_alloc', axis.encode())
+
+# toolhead.Coord takes a sequence on newer Klipper, x, y, z, e before that
+def make_coord(toolhead, values):
+    try:
+        return toolhead.Coord(list(values))
+    except TypeError:
+        return toolhead.Coord(*values, e=0.)
 
 # The hybrid-corexy kinematic is also known as Markforged kinematics
 class RatOSHybridCoreXYKinematics:
@@ -53,13 +67,10 @@ class RatOSHybridCoreXYKinematics:
         setup_axis_itersolve(self.rails[1], 'y')
         setup_axis_itersolve(self.rails[2], 'z')
         ranges = [r.get_range() for r in self.rails]
-        if NEW_KLIPPER_API:
-            self.axes_min = toolhead.Coord([r[0] for r in ranges])
-            self.axes_max = toolhead.Coord([r[1] for r in ranges])
-        else:
-            self.axes_min = toolhead.Coord(*[r[0] for r in ranges], e=0.)
-            self.axes_max = toolhead.Coord(*[r[1] for r in ranges], e=0.)
+        self.axes_min = make_coord(toolhead, [r[0] for r in ranges])
+        self.axes_max = make_coord(toolhead, [r[1] for r in ranges])
         self.dc_module = None
+        self.supports_dual_carriage = True # required by Kalico
         if config.has_section('dual_carriage'):
             dc_config = config.getsection('dual_carriage')
             # dummy for cartesian config users
@@ -73,7 +84,7 @@ class RatOSHybridCoreXYKinematics:
             # The second carriage mirrors the first: x + y, then x - y
             for i, s in enumerate(self.rails[3].steppers):
                 setup_xy_itersolve(s, -sign if i == 0 else sign)
-            if NEW_KLIPPER_API:
+            if NEW_IDEX_API:
                 self.dc_module = idex_modes.DualCarriages(
                         self.printer, [self.rails[0]], [self.rails[3]],
                         axes=[0], safe_dist=[dc_config.getfloat(
@@ -87,12 +98,11 @@ class RatOSHybridCoreXYKinematics:
                         dc_config, dc_rail_0, dc_rail_1, axis=0)
         for s in self.get_steppers():
             s.set_trapq(toolhead.get_trapq())
-            if not NEW_KLIPPER_API:
+            if hasattr(toolhead, 'register_step_generator'):
                 toolhead.register_step_generator(s.generate_steps)
-        if not NEW_KLIPPER_API:
-            # Newer Klipper calls clear_homing_state() instead
-            self.printer.register_event_handler("stepper_enable:motor_off",
-                                                self._motor_off)
+        # Newer Klipper also calls clear_homing_state(), which does the same
+        self.printer.register_event_handler("stepper_enable:motor_off",
+                                            self._motor_off)
         # Setup boundary checks
         max_velocity, max_accel = toolhead.get_max_velocity()
         self.max_z_velocity = config.getfloat(
@@ -130,7 +140,7 @@ class RatOSHybridCoreXYKinematics:
                 axis = "xyz".index(axis)
             rail = None
             if self.dc_module and axis == 0:
-                if NEW_KLIPPER_API:
+                if NEW_IDEX_API:
                     rail = self.dc_module.get_primary_rail(axis)
                 else:
                     rail = self.dc_module.get_primary_rail().get_rail()
@@ -159,7 +169,7 @@ class RatOSHybridCoreXYKinematics:
     def home(self, homing_state):
         for axis in homing_state.get_axes():
             if self.dc_module is not None and axis == 0:
-                if NEW_KLIPPER_API:
+                if NEW_IDEX_API:
                     self.dc_module.home(homing_state, axis)
                 else:
                     self.dc_module.home(homing_state)

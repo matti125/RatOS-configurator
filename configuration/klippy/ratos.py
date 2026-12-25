@@ -94,6 +94,21 @@ BeaconProbingRegions = namedtuple('BeaconProbingRegions',
 # RatOS
 #####
 
+def add_probe_selection(printer, probe_args):
+	"""
+	Kalico selects the probe by its name (PROBE=...), where Klipper lets Beacon
+	choose with PROBE_METHOD. Beacon translates this for g-code commands only,
+	so do the same for probe commands that are created from Python.
+	"""
+	from . import probe
+	if hasattr(probe, 'ProbeList') and 'PROBE' not in probe_args:
+		beacon = printer.lookup_object('beacon', None)
+		method = probe_args.get('PROBE_METHOD', '').lower()
+		selected = getattr(beacon, 'registered_probe_' + method, None)
+		if selected is not None:
+			probe_args['PROBE'] = selected.probe_name
+	return probe_args
+
 class RatOS:
 
 	#####
