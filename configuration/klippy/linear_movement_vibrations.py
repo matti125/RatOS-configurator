@@ -7,7 +7,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 #
 # Vendored by RatOS from https://github.com/worksasintended/klipper_linear_movement_analysis
-# at commit 309a81c, with fixes for Kalico and current Klipper:
+# at commit 309a81c, and modified on 2026-11-23 with fixes for Kalico and current Klipper:
 # - motion_report renamed its trapq table from trapqs to dtrapqs
 # - SET_VELOCITY_LIMIT no longer accepts ACCEL_TO_DECEL
 # - numpy 1.24 and newer reject ragged arrays without dtype=object
