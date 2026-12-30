@@ -3,11 +3,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import os from 'os';
 import path from 'path';
 import {
+	compareSettings,
 	deserializePrinterConfiguration,
 	generateKlipperConfiguration,
 	getFilesToWrite,
+	getPrinterDescriptionState,
 	isNeverWrittenFile,
 	regenerateKlipperConfiguration,
+	saveConfigurationFromWizard,
 } from '@/server/routers/printer';
 import {
 	formatPrinterDescription,
@@ -22,12 +25,18 @@ import {
 } from '@/server/helpers/printer-settings';
 import { SerializedPrinterConfiguration } from '@/zods/printer-configuration';
 import { ToolheadConfiguration } from '@/zods/toolhead';
-import { descriptionToAtomItems, isDescriptionKey } from '@/utils/description-atoms';
+import { descriptionToAtomItems, isDescriptionKey, resolveDescriptionItems } from '@/utils/description-atoms';
 
 const fixture = (name: string): SerializedPrinterConfiguration =>
 	SerializedPrinterConfiguration.parse(
 		JSON.parse(readFileSync(path.join(__dirname, 'fixtures', `${name}.json`)).toString()),
 	);
+
+// Serialising a configuration normalises it, so a saved description is compared by what identifies the printer.
+const identity = (name: string) => {
+	const { printer, controlboard } = fixture(name);
+	return { printer, controlboard };
+};
 
 const SAVE_CONFIG_BLOCK = [
 	'#*# <---------------------- SAVE_CONFIG ---------------------->',
@@ -164,6 +173,153 @@ describe('printer description', () => {
 		});
 	});
 
+	describe('an invalid description', () => {
+		const BROKEN_JSON = '{\n  "printer": "v-core-3",\n  "vaocCamera": { "pixelPrMm": 123 },\n';
+		const cameraSettings = { pixelPrMm: 123, outerNozzleDiameter: 1.1, flipVertical: true, flipHorizontal: false };
+		const writeBroken = () => writeFileSync(getPrinterDescriptionPath(), BROKEN_JSON);
+		const descriptionBackups = () =>
+			readdirSync(configDir).filter((f) => /^ratos-printer-invalid-\d+_\d+\.json$/.test(f));
+
+		test('is reported with the file and the problem', async () => {
+			writeBroken();
+			const broken = await getPrinterDescriptionState();
+			expect(broken).toMatchObject({ state: 'invalid', file: getPrinterDescriptionPath() });
+			expect((broken as any).problem).toMatch(/^is not valid JSON: /);
+
+			writeDescription({ ...fixture('v-core-200'), notAKey: true } as any);
+			const unknownKey = await getPrinterDescriptionState();
+			expect(unknownKey).toMatchObject({ state: 'invalid', file: getPrinterDescriptionPath() });
+			expect((unknownKey as any).problem).toMatch(/^is not a valid printer description: .*notAKey/);
+
+			// Well formed, but there's no such printer.
+			writeDescription({ ...fixture('v-core-200'), printer: 'no-such-printer' });
+			const unknownPrinter = await getPrinterDescriptionState();
+			expect(unknownPrinter).toMatchObject({ state: 'invalid', file: getPrinterDescriptionPath() });
+			expect((unknownPrinter as any).problem).toMatch(/^could not be resolved: /);
+		});
+
+		test('is reported even when the legacy file is fine', async () => {
+			writeLegacy(fixture('v-core-200'));
+			writeBroken();
+			expect((await getPrinterDescriptionState()).state).toBe('invalid');
+		});
+
+		test('a missing description is reported as missing, a good one as valid', async () => {
+			expect(await getPrinterDescriptionState()).toEqual({ state: 'missing' });
+			writeDescription(fixture('v-core-200'));
+			const state = await getPrinterDescriptionState();
+			expect(state).toMatchObject({ state: 'valid', description: fixture('v-core-200') });
+		});
+
+		test('the wizard only reads moonraker when the description is missing', async () => {
+			// Not configured yet: as before, the wizard's progress comes from moonraker's database.
+			expect(await resolveDescriptionItems(async () => ({ state: 'missing' }))).toEqual({ source: 'moonraker' });
+
+			// Invalid: neither the description nor moonraker, and the problem is passed on.
+			const errors: string[] = [];
+			const invalid = await resolveDescriptionItems(
+				async () => ({ state: 'invalid', file: '/config/ratos-printer.json', problem: 'is not valid JSON: oops' }),
+				(e) => errors.push((e as Error).message),
+			);
+			expect(invalid).toEqual({ source: 'none', items: {} });
+			expect(errors).toEqual(['/config/ratos-printer.json is not valid JSON: oops']);
+
+			// The server couldn't be asked: moonraker is not a stand-in then either.
+			const failed = await resolveDescriptionItems(async () => {
+				throw new Error('fetch failed');
+			});
+			expect(failed).toEqual({ source: 'none', items: {} });
+
+			writeDescription(fixture('idex-config'));
+			const state = JSON.parse(JSON.stringify(await getPrinterDescriptionState()));
+			const valid = await resolveDescriptionItems(async () => state);
+			expect(valid.source).toBe('description');
+			expect((valid as any).items.Printer).toEqual({ id: 'v-core-4-idex' });
+		});
+
+		test('is not overwritten by saving the wizard', async () => {
+			writeBroken();
+			await expect(saveConfigurationFromWizard(fixture('v-core-200'))).rejects.toThrow(
+				/ratos-printer\.json is not valid JSON.*It has not been changed/s,
+			);
+			await expect(
+				saveConfigurationFromWizard(fixture('v-core-200'), ['*'], [], { replaceInvalidDescription: false }),
+			).rejects.toThrow(/ratos-printer\.json is not valid JSON/);
+			expect(readDescriptionFile()).toBe(BROKEN_JSON);
+			// Refused before anything was generated.
+			expect(readdirSync(configDir)).toEqual(['ratos-printer.json']);
+			expect(existsSync(getLegacyPrinterSettingsPath())).toBe(false);
+		});
+
+		test('is not overwritten by the lower level save either', async () => {
+			writeBroken();
+			await expect(savePrinterSettings(fixture('v-core-200'))).rejects.toThrow(/is not valid JSON/);
+			const config = await deserializePrinterConfiguration(fixture('v-core-200'));
+			await expect(generateKlipperConfiguration<false>(config)).rejects.toThrow();
+			expect(readDescriptionFile()).toBe(BROKEN_JSON);
+			await expect(saveVaocCameraSettings(cameraSettings)).rejects.toThrow(/is not valid JSON/);
+			expect(readDescriptionFile()).toBe(BROKEN_JSON);
+		});
+
+		test('is replaced, with a backup, when the user explicitly chooses to', async () => {
+			writeDescription(fixture('v-core-200'), { vaocCamera: cameraSettings, notAKey: 1 });
+			const invalid = readDescriptionFile();
+
+			await saveConfigurationFromWizard(fixture('idex-config'), [], [], { replaceInvalidDescription: true });
+
+			const backups = descriptionBackups();
+			expect(backups).toHaveLength(1);
+			expect(readConfigFile(backups[0])).toBe(invalid);
+			expect(await getLastPrinterSettings(undefined, true)).toMatchObject(identity('idex-config'));
+			// What could be recovered from the invalid file is kept.
+			expect(await getVaocCameraSettings()).toEqual(cameraSettings);
+			expect((await getPrinterDescriptionState()).state).toBe('valid');
+		});
+
+		test('the explicit choice changes nothing for a valid or missing description', async () => {
+			await saveConfigurationFromWizard(fixture('v-core-200'), [], [], { replaceInvalidDescription: true });
+			await saveConfigurationFromWizard(fixture('v-core-200'), [], [], { replaceInvalidDescription: true });
+			expect(descriptionBackups()).toEqual([]);
+			expect(await getLastPrinterSettings(undefined, true)).toMatchObject(identity('v-core-200'));
+		});
+
+		test('file changes can still be compared, against what was last saved', async () => {
+			await saveConfigurationFromWizard(fixture('v-core-200'));
+			writeBroken();
+			const files = await compareSettings(fixture('v-core-200'));
+			expect(files.find((f) => f.fileName === 'RatOS.cfg')?.state).toBe('unchanged');
+		});
+	});
+
+	describe('a deleted description', () => {
+		test('is not recreated from the legacy copy', async () => {
+			await saveConfigurationFromWizard(fixture('v-core-200'));
+			expect(existsSync(getLegacyPrinterSettingsPath())).toBe(true);
+			rmSync(getPrinterDescriptionPath());
+
+			expect(hasLastPrinterSettings()).toBe(false);
+			expect(await readPrinterDescription()).toBeNull();
+			expect(await getPrinterDescriptionState()).toEqual({ state: 'missing' });
+			await expect(getLastPrinterSettings()).rejects.toThrow(/Couldn't find printer settings file/);
+			expect(existsSync(getPrinterDescriptionPath())).toBe(false);
+		});
+
+		test('is not recreated after a migration either', async () => {
+			writeLegacy(fixture('v-core-200'));
+			expect(await readPrinterDescription()).not.toBeNull();
+			rmSync(getPrinterDescriptionPath());
+			expect(await readPrinterDescription()).toBeNull();
+			expect(hasLastPrinterSettings()).toBe(false);
+		});
+
+		test('the printer can be configured again', async () => {
+			await saveConfigurationFromWizard(fixture('v-core-200'));
+			rmSync(getPrinterDescriptionPath());
+			await saveConfigurationFromWizard(fixture('idex-config'));
+			expect(await getLastPrinterSettings(undefined, true)).toMatchObject(identity('idex-config'));
+		});
+	});
+
 	describe('generation', () => {
 		test('regenerating follows a hand edited description and leaves it untouched', async () => {
 			const config = fixture('v-core-200');
@@ -282,6 +438,45 @@ describe('printer description', () => {
 			expect(backups).toHaveLength(1);
 			expect(readConfigFile(backups[0])).toBe(userCfg);
 			expect(readConfigFile('local/local.cfg')).toBe('# mine\n');
+		});
+
+		test('saving the wizard records the template printer.cfg was compared with', async () => {
+			const { config, userCfg } = await setupInitialisedPrinter();
+			const lastSaved = () => readFileSync(path.join(dataDir, 'last-printer.cfg')).toString();
+			const printerCfgState = async (settings: SerializedPrinterConfiguration) =>
+				(await compareSettings(settings)).find((f) => f.fileName === 'printer.cfg');
+			const templateOf = async (settings: SerializedPrinterConfiguration) =>
+				(await getFilesToWrite(await deserializePrinterConfiguration(settings))).find(
+					(f) => f.fileName === 'printer.cfg',
+				)!.content;
+
+			// A different printer size changes the printer.cfg template.
+			const changed = { ...fixture('idex-config'), size: 300 };
+			const original = fixture('idex-config');
+			const originalTemplate = await templateOf(original);
+			const changedTemplate = await templateOf(changed);
+			expect(changedTemplate).not.toBe(originalTemplate);
+			// What was written when printer.cfg was created.
+			const recordedAtCreation = lastSaved();
+			expect(recordedAtCreation).not.toBe(changedTemplate);
+			expect(await printerCfgState(changed)).toMatchObject({
+				userOwned: true,
+				state: 'changed',
+				changedFromConfig: true,
+			});
+
+			// Regenerating from the description (startup, CLI) doesn't record anything: nobody was shown the diff.
+			writeDescription(changed);
+			await regenerateKlipperConfiguration<false>();
+			expect(lastSaved()).toBe(recordedAtCreation);
+			expect(await printerCfgState(changed)).toMatchObject({ state: 'changed', changedFromConfig: true });
+
+			// Saving the wizard does, and the note clears.
+			await saveConfigurationFromWizard(changed);
+			expect(lastSaved()).toBe(changedTemplate);
+			expect(await printerCfgState(changed)).toMatchObject({ userOwned: true, changedFromConfig: false });
+			expect(readConfigFile('printer.cfg')).toBe(userCfg);
+			expect(config.printer.id).toBe('v-core-4-idex');
 		});
 
 		test('nothing under local/ or outside the config directory is ever written', () => {

@@ -8,6 +8,7 @@ import { SetupSteps } from '@/components/setup-steps';
 import { useRecoilValue } from 'recoil';
 import { PrinterState } from '@/recoil/printer';
 import { PrinterConnectionHeader } from '@/components/common/printer-state-header';
+import { PrinterDescriptionProblemMessage } from '@/components/printer-description-problem';
 
 interface WizardProps {
 	isConnectedToWifi?: boolean;
@@ -24,6 +25,7 @@ export const Wizard: React.FC<WizardProps> = (props) => {
 				title={`${selectedPrinter?.name ?? 'Printer'} Setup`}
 				description={`RatOS ${version} @ ${ip}`}
 			/>
+			<PrinterDescriptionProblemMessage className="mb-8" />
 			{/* Page body */}
 			<SetupSteps {...props} />
 		</>

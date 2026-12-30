@@ -15,6 +15,52 @@ export type DescriptionState = {
 	controllerFan: z.infer<typeof Fan>;
 };
 
+/**
+ * What the server answers when asked for the description: it's missing (the printer hasn't been configured
+ * yet), valid, or it exists but can't be used.
+ */
+export type DescriptionStateResult =
+	| { state: 'missing' }
+	| { state: 'invalid'; file: string; problem: string }
+	| ({ state: 'valid' } & DescriptionState);
+
+/**
+ * Where the wizard's printer atoms get their values from:
+ * - `description`: from the printer description, which wins over moonraker's database.
+ * - `moonraker`: from moonraker's database, which holds the wizard's progress until the first save.
+ *   Only when there is no description.
+ * - `none`: the description exists but is invalid (or couldn't be fetched). The atoms get their defaults;
+ *   moonraker's database must not stand in for a file the user has to fix.
+ */
+export type DescriptionItems =
+	| { source: 'description'; items: Record<string, unknown> }
+	| { source: 'moonraker' }
+	| { source: 'none'; items: Record<string, never> };
+
+export const resolveDescriptionItems = async (
+	fetchState: () => Promise<DescriptionStateResult>,
+	onError?: (error: unknown, message: string) => void,
+): Promise<DescriptionItems> => {
+	let result: DescriptionStateResult;
+	try {
+		result = await fetchState();
+	} catch (e) {
+		onError?.(e, 'failed to load the printer description, not using moonraker state in its place');
+		return { source: 'none', items: {} };
+	}
+	if (result.state === 'missing') {
+		return { source: 'moonraker' };
+	}
+	if (result.state === 'invalid') {
+		onError?.(
+			new Error(`${result.file} ${result.problem}`),
+			'the printer description is invalid, not using moonraker state in its place',
+		);
+		return { source: 'none', items: {} };
+	}
+	return { source: 'description', items: descriptionToAtomItems(result) };
+};
+
 // Recoil's atomFamily keys are `${key}__${stableStringify(param)}`.
 const RAIL_KEY_PREFIX = 'PrinterRail__';
 const TOOLHEAD_KEY_PREFIX = 'PrinterToolhead__';

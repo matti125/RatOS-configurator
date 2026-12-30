@@ -72,12 +72,16 @@ import {
 import { serializePrinterConfiguration } from '@/hooks/usePrinterConfiguration';
 import { BoardWithDetectionStatus } from '@/zods/boards';
 import { QueryLike, RouterLike } from '@trpc/react-query/shared';
-import { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import { inferRouterInputs, inferRouterOutputs, TRPCError } from '@trpc/server';
 import { ToolheadHelper, ToolheadSuffix } from '@/helpers/toolhead';
 import {
+	backupPrinterDescriptionFile,
 	getLastPrinterSettings,
+	getLegacyPrinterSettingsPath,
+	getPrinterDescriptionPath,
 	getVaocCameraSettings,
 	hasLastPrinterSettings,
+	PrinterDescriptionError,
 	savePrinterSettings,
 	saveVaocCameraSettings,
 	syncLegacyPrinterSettings,
@@ -608,6 +612,10 @@ export const generateKlipperConfiguration = async <T extends boolean>(
 		 * and must be left exactly as the user wrote it.
 		 */
 		fromDescription?: boolean;
+		/**
+		 * The user has explicitly chosen to replace a description that exists but is invalid.
+		 */
+		replaceInvalidDescription?: boolean;
 	},
 ): Promise<T extends true ? string : { fileName: string; action: FileAction; err?: unknown }[]> => {
 	const environment = serverSchema.parse(process.env);
@@ -622,6 +630,25 @@ export const generateKlipperConfiguration = async <T extends boolean>(
 			if (file.userOwned || isNeverWrittenFile(file.fileName)) {
 				// Belt and braces: getFilesToWrite already cleared `overwrite`, but nothing below may ever
 				// touch a user owned file, so don't rely on that alone.
+				if (
+					file.userOwned &&
+					file.fileName === PRINTER_CFG &&
+					!options?.fromDescription &&
+					file.lastSavedContent !== file.content
+				) {
+					// The user has just been shown how the template differs from the one their printer.cfg came from
+					// and saved. Remember this template (in the data directory, the user's file is not touched), so the
+					// wizard stops reporting the same difference. Not done when regenerating from the description
+					// (startup, CLI): nobody has seen the difference then, eg. after an update changed the template.
+					try {
+						if (!existsSync(path.dirname(lastSavedPath))) {
+							mkdirSync(path.dirname(lastSavedPath), { recursive: true });
+						}
+						await writeFile(lastSavedPath, file.content);
+					} catch (e) {
+						getLogger().warn(e, `Couldn't update ${lastSavedPath}`);
+					}
+				}
 				return { fileName: file.fileName, action: 'skipped' };
 			}
 			try {
@@ -723,7 +750,9 @@ export const generateKlipperConfiguration = async <T extends boolean>(
 		if (options?.fromDescription) {
 			await syncLegacyPrinterSettings(serializePrinterConfiguration(config));
 		} else {
-			await savePrinterSettings(serializePrinterConfiguration(config));
+			await savePrinterSettings(serializePrinterConfiguration(config), {
+				replaceInvalidDescription: options?.replaceInvalidDescription,
+			});
 		}
 	} catch (e) {
 		getLogger().error(e);
@@ -734,9 +763,108 @@ export const generateKlipperConfiguration = async <T extends boolean>(
 	return results as T extends true ? string : { fileName: string; action: FileAction; err?: unknown }[];
 };
 
+/**
+ * The settings the files on disk were last generated from, for comparing against new settings.
+ * If the description is invalid, the legacy copy (written at the last save) is the best record of that,
+ * and without it the new settings are compared against nothing.
+ */
+const getPreviousPrinterSettings = async (): Promise<PrinterConfiguration | null> => {
+	if (!hasLastPrinterSettings()) {
+		return null;
+	}
+	try {
+		return await getLastPrinterSettings();
+	} catch (e) {
+		if (!(e instanceof PrinterDescriptionError)) {
+			throw e;
+		}
+		try {
+			return await getLastPrinterSettings(getLegacyPrinterSettingsPath());
+		} catch {
+			return null;
+		}
+	}
+};
+
+export type PrinterDescriptionState =
+	| { state: 'missing' }
+	| { state: 'invalid'; file: string; problem: string }
+	| {
+			state: 'valid';
+			description: SerializedPrinterConfiguration;
+			size: PrinterConfiguration['size'];
+			toolheads: PrinterConfiguration['toolheads'];
+			controllerFan: PrinterConfiguration['controllerFan'];
+	  };
+
+/**
+ * The printer description (ratos-printer.json) resolved into the objects the wizard works with.
+ * A description that exists but can't be used is reported as `invalid` with the file and the problem,
+ * so the user can be told, rather than thrown or treated as missing.
+ */
+export const getPrinterDescriptionState = async (): Promise<PrinterDescriptionState> => {
+	if (!hasLastPrinterSettings()) {
+		return { state: 'missing' };
+	}
+	let description: SerializedPrinterConfiguration;
+	try {
+		description = await getLastPrinterSettings(undefined, true);
+	} catch (e) {
+		if (e instanceof PrinterDescriptionError) {
+			return { state: 'invalid', file: e.file, problem: e.problem };
+		}
+		throw e;
+	}
+	try {
+		const config = await deserializePrinterConfiguration(description);
+		return {
+			state: 'valid',
+			description,
+			size: config.size,
+			toolheads: config.toolheads,
+			controllerFan: config.controllerFan,
+		};
+	} catch (e) {
+		// Well formed, but it refers to something that doesn't exist (eg. an unknown printer or board).
+		return {
+			state: 'invalid',
+			file: getPrinterDescriptionPath(),
+			problem: `could not be resolved: ${e instanceof z.ZodError ? e.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ') : e instanceof Error ? e.message : e}`,
+		};
+	}
+};
+
+export const invalidDescriptionMessage = (state: { file: string; problem: string }) =>
+	`${state.file} ${state.problem}. It has not been changed. Fix the file, or choose to replace it with the settings from the wizard (a backup of the file is kept).`;
+
+/**
+ * Generates the configuration from settings given by the wizard and saves them as the printer description.
+ * Refuses to replace a description that exists but is invalid, unless that's explicitly asked for,
+ * in which case the invalid file is backed up first.
+ */
+export const saveConfigurationFromWizard = async (
+	serializedConfig: SerializedPrinterConfiguration,
+	overwriteFiles?: string[],
+	skipFiles?: string[],
+	options?: { replaceInvalidDescription?: boolean },
+) => {
+	const descriptionState = await getPrinterDescriptionState();
+	if (descriptionState.state === 'invalid') {
+		if (options?.replaceInvalidDescription !== true) {
+			throw new TRPCError({ code: 'PRECONDITION_FAILED', message: invalidDescriptionMessage(descriptionState) });
+		}
+		await backupPrinterDescriptionFile(descriptionState.file);
+	}
+	const config = await deserializePrinterConfiguration(serializedConfig);
+	return await generateKlipperConfiguration<false>(config, overwriteFiles, skipFiles, {
+		replaceInvalidDescription: descriptionState.state === 'invalid',
+	});
+};
+
 export const compareSettings = async (newSettings: SerializedPrinterConfiguration): Promise<FilesToWriteWithState> => {
 	const environment = serverSchema.parse(process.env);
-	const oldFiles = hasLastPrinterSettings() ? await getFilesToWrite(await getLastPrinterSettings()) : [];
+	const previousSettings = await getPreviousPrinterSettings();
+	const oldFiles = previousSettings != null ? await getFilesToWrite(previousSettings) : [];
 	const newFiles = await getFilesToWrite(await deserializePrinterConfiguration(newSettings));
 	const addedFiles = await Promise.all(
 		newFiles
@@ -1242,17 +1370,7 @@ export const printerRouter = router({
 	 * The client uses this to make the wizard follow the file rather than whatever is in moonraker's database.
 	 */
 	getDescriptionState: publicProcedure.query(async () => {
-		if (!hasLastPrinterSettings()) {
-			return null;
-		}
-		const description = await getLastPrinterSettings(undefined, true);
-		const config = await deserializePrinterConfiguration(description);
-		return {
-			description,
-			size: config.size,
-			toolheads: config.toolheads,
-			controllerFan: config.controllerFan,
-		};
+		return await getPrinterDescriptionState();
 	}),
 	getVaocCameraSettings: publicProcedure.output(VaocCameraSettings.nullable()).query(async () => {
 		return await getVaocCameraSettings();
@@ -1307,12 +1425,14 @@ export const printerRouter = router({
 				config: SerializedPrinterConfiguration,
 				overwriteFiles: z.array(z.string()).optional(),
 				skipFiles: z.array(z.string()).optional(),
+				replaceInvalidDescription: z.boolean().optional(),
 			}),
 		)
 		.mutation(async (ctx) => {
-			const { config: serializedConfig, overwriteFiles, skipFiles } = ctx.input;
-			const config = await deserializePrinterConfiguration(serializedConfig);
-			const configResult = await generateKlipperConfiguration<false>(config, overwriteFiles, skipFiles);
+			const { config: serializedConfig, overwriteFiles, skipFiles, replaceInvalidDescription } = ctx.input;
+			const configResult = await saveConfigurationFromWizard(serializedConfig, overwriteFiles, skipFiles, {
+				replaceInvalidDescription,
+			});
 			const servicesToRestart: PermittedServices[] | undefined = configResult.some(
 				(r) => r.fileName === 'crowsnest.conf' && (r.action === 'created' || r.action === 'overwritten'),
 			)

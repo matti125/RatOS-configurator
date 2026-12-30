@@ -27,6 +27,8 @@ import { Disclosure } from '@headlessui/react';
 import { ChevronRightIcon } from '@heroicons/react/20/solid';
 import { twJoin } from 'tailwind-merge';
 import { AnimatedContainer } from '@/components/common/animated-container';
+import { usePrinterDescriptionProblem } from '@/components/printer-description-problem';
+import { Checkbox } from '@/components/ui/checkbox';
 
 const CompletionSteps: StepScreen[] = [
 	{
@@ -287,6 +289,12 @@ export const ConfirmConfig: React.FC<StepScreenProps> = (props) => {
 			enabled: partialPrinterConfiguration?.controlboard != null,
 		},
 	);
+	// An invalid printer description (ratos-printer.json) is only replaced if the user says so here.
+	const descriptionProblem = usePrinterDescriptionProblem();
+	const invalidDescription = descriptionProblem?.kind === 'invalid' ? descriptionProblem : null;
+	const [replaceInvalidDescription, setReplaceInvalidDescription] = useState(false);
+	const trpcUtils = trpc.useUtils();
+	const { nextScreen } = props;
 	const saveConfigurationMutation = trpc.printer.saveConfiguration.useMutation();
 	const saveConfiguration = useCallback(async () => {
 		if (parsedPrinterConfiguration.success) {
@@ -295,14 +303,27 @@ export const ConfirmConfig: React.FC<StepScreenProps> = (props) => {
 					config: serializePrinterConfiguration(parsedPrinterConfiguration.data),
 					overwriteFiles: filesToOverwrite,
 					skipFiles: filesToIgnore,
+					replaceInvalidDescription: invalidDescription != null && replaceInvalidDescription,
 				},
 				{
-					onSuccess: props.nextScreen,
+					onSuccess: () => {
+						trpcUtils.printer.getDescriptionState.invalidate();
+						nextScreen?.();
+					},
 					onError: () => window.scrollTo(0, 0),
 				},
 			);
 		}
-	}, [parsedPrinterConfiguration, saveConfigurationMutation, filesToOverwrite, filesToIgnore, props.nextScreen]);
+	}, [
+		parsedPrinterConfiguration,
+		saveConfigurationMutation,
+		filesToOverwrite,
+		filesToIgnore,
+		invalidDescription,
+		replaceInvalidDescription,
+		trpcUtils,
+		nextScreen,
+	]);
 
 	const client = trpc.useUtils().client;
 	const filesToWrite = useQuery({
@@ -390,6 +411,24 @@ export const ConfirmConfig: React.FC<StepScreenProps> = (props) => {
 					<p className="mt-2 max-w-4xl text-sm text-zinc-500 dark:text-zinc-400">{props.description}</p>
 				</div>
 				<div className="space-y-4 text-zinc-700 dark:text-zinc-300">
+					{invalidDescription != null && (
+						<WarningMessage title="Saving will replace your printer description">
+							<div className="space-y-2">
+								<div>
+									<span className="break-all font-mono">{invalidDescription.file}</span> is invalid, so the settings
+									below did not come from it. If you save, the file is replaced with the settings below. A backup of the
+									current file is kept next to it.
+								</div>
+								<label className="flex items-center gap-2 font-medium">
+									<Checkbox
+										checked={replaceInvalidDescription}
+										onCheckedChange={(checked) => setReplaceInvalidDescription(checked === true)}
+									/>
+									Replace the invalid file with these settings
+								</label>
+							</div>
+						</WarningMessage>
+					)}
 					{parsedPrinterConfiguration.success && (
 						<div>
 							{errors.length > 0 && (
@@ -598,10 +637,15 @@ export const ConfirmConfig: React.FC<StepScreenProps> = (props) => {
 				right={{
 					onClick: saveConfiguration,
 					disabled:
-						!parsedPrinterConfiguration.success || (motionErrors?.length ?? 0) > 0 || requiresExplicitFileActions,
+						!parsedPrinterConfiguration.success ||
+						(motionErrors?.length ?? 0) > 0 ||
+						requiresExplicitFileActions ||
+						(invalidDescription != null && !replaceInvalidDescription),
 					title: requiresExplicitFileActions
 						? 'You need to explicitly overwrite or ignore one or more files'
-						: undefined,
+						: invalidDescription != null && !replaceInvalidDescription
+							? 'Your printer description is invalid: fix the file, or choose to replace it'
+							: undefined,
 					isLoading: saveConfigurationMutation.isLoading,
 					label: 'Confirm and save',
 				}}

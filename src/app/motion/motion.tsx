@@ -13,6 +13,7 @@ import { useQuery } from '@tanstack/react-query';
 import { LayoutGroup } from 'framer-motion';
 import { useState, useMemo, useCallback } from 'react';
 import { toast } from 'sonner';
+import { PrinterDescriptionProblemMessage } from '@/components/printer-description-problem';
 
 export const Motion = () => {
 	const { selectedBoard, selectedPrinter, performanceMode, selectedPrinterRails, parsedPrinterConfiguration } =
@@ -40,7 +41,7 @@ export const Motion = () => {
 				},
 				{
 					onSuccess: () => toast.success('Configuration saved'),
-					onError: () => toast.error('Failed to save configuration'),
+					onError: (e) => toast.error('Failed to save configuration', { description: e.message }),
 				},
 			);
 		}
@@ -77,6 +78,7 @@ export const Motion = () => {
 	}
 	return (
 		<div className="grid gap-8">
+			<PrinterDescriptionProblemMessage />
 			<LayoutGroup id="rails">
 				<AnimatedContainer className="grid gap-4 @3xl:grid-cols-2 @6xl:grid-cols-3">
 					{selectedPrinterRails.map((rail, ri) => {

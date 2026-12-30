@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from 'fs';
-import { readFile, rename, writeFile } from 'fs/promises';
+import { copyFile, readFile, rename, writeFile } from 'fs/promises';
 import path from 'path';
 import { z } from 'zod';
 import { serverSchema } from '@/env/schema.mjs';
@@ -33,6 +33,36 @@ export const getPrinterDescriptionPath = () =>
 export const getLegacyPrinterSettingsPath = () =>
 	path.join(serverSchema.parse(process.env).RATOS_DATA_DIR, LEGACY_PRINTER_SETTINGS_FILENAME);
 
+/**
+ * Marks that the description has been written by this or a later version. From then on the legacy file is
+ * only a mirror: a missing description means the printer is not configured (the user removed the file),
+ * and is not recreated from the mirror.
+ */
+export const DESCRIPTION_CREATED_MARKER_FILENAME = 'printer-description-created';
+
+const getDescriptionCreatedMarkerPath = () =>
+	path.join(serverSchema.parse(process.env).RATOS_DATA_DIR, DESCRIPTION_CREATED_MARKER_FILENAME);
+
+/**
+ * The legacy settings file counts as the printer's settings only until the description has been created from it.
+ */
+const hasUnmigratedLegacySettings = () =>
+	existsSync(getLegacyPrinterSettingsPath()) && !existsSync(getDescriptionCreatedMarkerPath());
+
+/**
+ * A printer description (or legacy settings) file that exists but can't be used.
+ * `problem` reads as a continuation of the file name, eg. "is not valid JSON: ...".
+ */
+export class PrinterDescriptionError extends Error {
+	constructor(
+		public readonly file: string,
+		public readonly problem: string,
+	) {
+		super(`${file} ${problem}`);
+		this.name = 'PrinterDescriptionError';
+	}
+}
+
 type PrinterDescription = {
 	config: SerializedPrinterConfiguration;
 	extras: PrinterDescriptionExtras;
@@ -62,20 +92,20 @@ const parseDescription = (json: string, filePath: string): PrinterDescription =>
 	try {
 		raw = JSON.parse(json);
 	} catch (e) {
-		throw new Error(`${filePath} is not valid JSON: ${e instanceof Error ? e.message : e}`);
+		throw new PrinterDescriptionError(filePath, `is not valid JSON: ${e instanceof Error ? e.message : e}`);
 	}
 	if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) {
-		throw new Error(`${filePath} must contain a JSON object`);
+		throw new PrinterDescriptionError(filePath, 'must contain a JSON object');
 	}
 	const configPart = Object.fromEntries(Object.entries(raw).filter(([key]) => !extraKeys.includes(key)));
 	const extrasPart = Object.fromEntries(Object.entries(raw).filter(([key]) => extraKeys.includes(key)));
 	const config = SerializedPrinterConfiguration.safeParse(configPart);
 	if (!config.success) {
-		throw new Error(`${filePath} is not a valid printer description: ${formatZodError(config.error)}`);
+		throw new PrinterDescriptionError(filePath, `is not a valid printer description: ${formatZodError(config.error)}`);
 	}
 	const extras = PrinterDescriptionExtras.safeParse(extrasPart);
 	if (!extras.success) {
-		throw new Error(`${filePath} is not a valid printer description: ${formatZodError(extras.error)}`);
+		throw new PrinterDescriptionError(filePath, `is not a valid printer description: ${formatZodError(extras.error)}`);
 	}
 	return { config: config.data, extras: extras.data };
 };
@@ -112,6 +142,41 @@ const writeFileAtomic = async (filePath: string, content: string) => {
 	await rename(tmpPath, filePath);
 };
 
+const writeDescriptionFile = async (content: string) => {
+	await writeFileAtomic(getPrinterDescriptionPath(), content);
+	try {
+		if (!existsSync(getDescriptionCreatedMarkerPath())) {
+			await writeFileAtomic(
+				getDescriptionCreatedMarkerPath(),
+				`${getPrinterDescriptionPath()} holds the printer's settings. ${LEGACY_PRINTER_SETTINGS_FILENAME} is only a copy for older versions.\n`,
+			);
+		}
+	} catch (e) {
+		getLogger().warn(e, `Couldn't write ${getDescriptionCreatedMarkerPath()}`);
+	}
+};
+
+const timeStamp = () => {
+	const now = new Date();
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return (
+		`${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+		`_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+	);
+};
+
+/**
+ * Copies a description (or legacy settings) file that is about to be replaced to a backup next to it.
+ * Returns the path of the backup.
+ */
+export const backupPrinterDescriptionFile = async (filePath: string): Promise<string> => {
+	const ext = path.extname(filePath);
+	const backupPath = path.join(path.dirname(filePath), `${path.basename(filePath, ext)}-invalid-${timeStamp()}${ext}`);
+	await copyFile(filePath, backupPath);
+	getLogger().info(`Backed up ${filePath} to ${backupPath}`);
+	return backupPath;
+};
+
 /**
  * Creates the description from the legacy settings file if the description doesn't exist yet.
  * The legacy file is left in place.
@@ -119,11 +184,11 @@ const writeFileAtomic = async (filePath: string, content: string) => {
 const migrateLegacyPrinterSettings = async () => {
 	const descriptionPath = getPrinterDescriptionPath();
 	const legacyPath = getLegacyPrinterSettingsPath();
-	if (existsSync(descriptionPath) || !existsSync(legacyPath)) {
+	if (existsSync(descriptionPath) || !hasUnmigratedLegacySettings()) {
 		return;
 	}
 	const legacy = parseDescription((await readFile(legacyPath)).toString(), legacyPath);
-	await writeFileAtomic(descriptionPath, formatPrinterDescription(legacy.config, legacy.extras));
+	await writeDescriptionFile(formatPrinterDescription(legacy.config, legacy.extras));
 	getLogger().info(`Migrated ${legacyPath} to ${descriptionPath}`);
 };
 
@@ -164,20 +229,18 @@ export const getLastPrinterSettings = async <T>(
 	return (await deserializePrinterConfiguration(config)) as Result;
 };
 
-const readExistingExtras = async (): Promise<PrinterDescriptionExtras> => {
+/**
+ * The extras of a description that can't be read as a whole, as far as they can be recovered.
+ */
+const salvageExtras = async (): Promise<PrinterDescriptionExtras> => {
 	try {
-		return (await readPrinterDescription())?.extras ?? {};
-	} catch (e) {
-		// The existing description is invalid and is about to be replaced. Try to keep the extras anyway.
-		try {
-			const raw = JSON.parse((await readFile(getPrinterDescriptionPath())).toString());
-			const extras = PrinterDescriptionExtras.safeParse(
-				Object.fromEntries(Object.entries(raw).filter(([key]) => extraKeys.includes(key))),
-			);
-			return extras.success ? extras.data : {};
-		} catch {
-			return {};
-		}
+		const raw = JSON.parse((await readFile(getPrinterDescriptionPath())).toString());
+		const extras = PrinterDescriptionExtras.safeParse(
+			Object.fromEntries(Object.entries(raw).filter(([key]) => extraKeys.includes(key))),
+		);
+		return extras.success ? extras.data : {};
+	} catch {
+		return {};
 	}
 };
 
@@ -193,10 +256,30 @@ const writeLegacyMirror = async (serializedConfig: SerializedPrinterConfiguratio
 /**
  * Writes the printer description. Extras already present in the description (eg. VAOC camera settings) are kept.
  */
-export const savePrinterSettings = async (serializedConfig: SerializedPrinterConfiguration) => {
+export type SavePrinterSettingsOptions = {
+	/**
+	 * Replace a description that exists but is invalid. Without this, saving over an invalid description
+	 * throws: the file is most likely a hand edit with a mistake in it, and the user's work must not be lost
+	 * silently. Callers are expected to back the file up first (`backupPrinterDescriptionFile`).
+	 */
+	replaceInvalidDescription?: boolean;
+};
+
+export const savePrinterSettings = async (
+	serializedConfig: SerializedPrinterConfiguration,
+	options?: SavePrinterSettingsOptions,
+) => {
 	const config = SerializedPrinterConfiguration.parse(serializedConfig);
-	const extras = await readExistingExtras();
-	await writeFileAtomic(getPrinterDescriptionPath(), formatPrinterDescription(config, extras));
+	let extras: PrinterDescriptionExtras;
+	try {
+		extras = (await readPrinterDescription())?.extras ?? {};
+	} catch (e) {
+		if (!(e instanceof PrinterDescriptionError) || options?.replaceInvalidDescription !== true) {
+			throw e;
+		}
+		extras = await salvageExtras();
+	}
+	await writeDescriptionFile(formatPrinterDescription(config, extras));
 	await writeLegacyMirror(config);
 };
 
@@ -210,7 +293,7 @@ export const syncLegacyPrinterSettings = async (serializedConfig: SerializedPrin
 };
 
 export const hasLastPrinterSettings = () => {
-	return existsSync(getPrinterDescriptionPath()) || existsSync(getLegacyPrinterSettingsPath());
+	return existsSync(getPrinterDescriptionPath()) || hasUnmigratedLegacySettings();
 };
 
 export const getVaocCameraSettings = async (): Promise<VaocCameraSettings | null> => {
@@ -226,8 +309,7 @@ export const saveVaocCameraSettings = async (settings: VaocCameraSettings): Prom
 	if (description == null) {
 		return false;
 	}
-	await writeFileAtomic(
-		getPrinterDescriptionPath(),
+	await writeDescriptionFile(
 		formatPrinterDescription(description.config, {
 			...description.extras,
 			vaocCamera: VaocCameraSettings.parse(settings),

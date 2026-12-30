@@ -6,7 +6,12 @@ import { ReadItem, RecoilSync } from 'recoil-sync';
 import { AtomEffect, DefaultValue } from 'recoil';
 import { getLogger } from '@/app/_helpers/logger';
 import { trpcClient } from '@/helpers/trpc';
-import { DescriptionState, descriptionToAtomItems, isDescriptionKey } from '@/utils/description-atoms';
+import {
+	DescriptionItems,
+	DescriptionStateResult,
+	isDescriptionKey,
+	resolveDescriptionItems,
+} from '@/utils/description-atoms';
 
 const moonrakerSyncEventEmitter = new EventTarget();
 
@@ -41,23 +46,20 @@ type SaveAtomEvent = CustomEvent<{ itemKey: string; value: unknown }>;
 // How long a fetched description is reused. Atoms initialise in bursts, so this only needs to cover one burst,
 // and it has to be short enough that atoms initialised after a save don't see the description from before it.
 const DESCRIPTION_MAX_AGE_MS = 2000;
-let descriptionItems: { fetchedAt: number; items: Promise<Record<string, unknown> | null> } | null = null;
+let descriptionItems: { fetchedAt: number; items: Promise<DescriptionItems> } | null = null;
 
 /**
- * The printer description (ratos-printer.json) as recoil-sync items, or null if the printer hasn't been
- * configured yet (or the description couldn't be read, in which case moonraker's database is all we have).
+ * The printer description (ratos-printer.json) as recoil-sync items.
+ * See `resolveDescriptionItems` for what happens when there's no usable description.
  */
 const getDescriptionItems = () => {
 	if (descriptionItems == null || Date.now() - descriptionItems.fetchedAt > DESCRIPTION_MAX_AGE_MS) {
 		descriptionItems = {
 			fetchedAt: Date.now(),
-			items: trpcClient.printer.getDescriptionState
-				.query()
-				.then((state) => (state == null ? null : descriptionToAtomItems(state as DescriptionState)))
-				.catch((e) => {
-					getLogger().error(e, 'RatOS Atom Sync: failed to load the printer description, using moonraker state');
-					return null;
-				}),
+			items: resolveDescriptionItems(
+				() => trpcClient.printer.getDescriptionState.query() as Promise<DescriptionStateResult>,
+				(e, message) => getLogger().error(e, `RatOS Atom Sync: ${message}`),
+			),
 		};
 	}
 	return descriptionItems.items;
@@ -70,9 +72,12 @@ export const SyncWithMoonraker: React.FC<React.PropsWithChildren> = ({ children 
 			if (isDescriptionKey(itemKey)) {
 				// The printer description is the source of truth: when it exists it wins over moonraker's database,
 				// which only holds the wizard's progress until the first configuration has been saved.
-				const items = await getDescriptionItems();
-				if (items != null) {
-					const item = items[itemKey];
+				// Moonraker's database is only consulted when there's no description at all (a printer that hasn't
+				// been configured yet). An invalid description must not be papered over with whatever the database
+				// happens to hold: the atoms get their defaults and the wizard shows the problem.
+				const description = await getDescriptionItems();
+				if (description.source !== 'moonraker') {
+					const item = description.items[itemKey];
 					return item != null ? item : new DefaultValue();
 				}
 			}
