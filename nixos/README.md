@@ -1,0 +1,292 @@
+# RatOS on NixOS (spike)
+
+A minimal, reproducible NixOS image for Raspberry Pi 5 and Raspberry Pi 4, to
+find out whether NixOS is workable on this hardware before any RatOS packaging
+is done. One flake, two machines (`pi5`, `pi4`), one shared module.
+
+Status: both images build and pass inspection; the Pi 4 image boots to a healthy
+system under QEMU. **Neither image has been booted on real hardware yet.**
+
+## Build
+
+```bash
+nixos/build.sh          # both images
+nixos/build.sh pi5      # one image
+nixos/build.sh check    # evaluate both machines, build nothing
+```
+
+Requirements: Docker running an aarch64 Linux (Colima on an Apple Silicon Mac).
+Nix is not installed on the Mac; it runs in the `nixos/nix:2.36.1` container,
+natively for aarch64, with its store in the Docker volume `ratos-nixos-store`.
+
+Results go to `nixos/out/` (ignored by git):
+
+| File | Content |
+| --- | --- |
+| `ratos-nixos-pi5.img`, `ratos-nixos-pi4.img` | raw disk images, write with `dd` or Raspberry Pi Imager |
+| `pi5.build-info.txt`, `pi4.build-info.txt` | build time, size, sha256 |
+
+Measured on the Mac (11 CPUs, 8 GB for Colima): the first build of both images
+took about 5 minutes including all downloads; a rebuild takes 1–2 minutes per
+image. Nothing is compiled locally: the vendor kernel comes from the
+`nixos-raspberrypi` binary cache, the rest from `cache.nixos.org`. Each image is
+5.4 GiB (1 GiB firmware partition + 4.4 GiB root, of which 3.7 GiB used).
+
+`flake.lock` pins every input, so the same commit builds the same system
+(identical store paths). The image file itself is not bit-for-bit repeatable:
+two builds from unchanged files gave different checksums, so compare systems by
+store path, not by image hash.
+Update with `nix flake update` inside the container when wanted.
+
+### SSH key
+
+Login is by SSH key only, as user `pi` (no password, passwordless `sudo`).
+`build.sh` reads the public key(s) from the file named by `SSH_PUBKEY_FILE`
+(default `~/.ssh/id_ed25519.pub`) and copies it into a staging copy of this
+directory inside the build container. The key never enters the working tree.
+
+```bash
+SSH_PUBKEY_FILE=~/.ssh/other_key.pub nixos/build.sh
+```
+
+Without the script: put the key(s) in `nixos/authorized_keys` (ignored by git)
+and build with a `path:` reference, e.g. `nix build path:./nixos#images.pi5`.
+A build without a key fails with a message rather than producing an image
+nobody can log in to.
+
+### Wi-Fi
+
+NetworkManager and the Broadcom Wi-Fi firmware are in the image; no network
+credentials are. Use Ethernet, or after flashing put a NetworkManager keyfile
+named `wifi.nmconnection` on the FAT partition (`FIRMWARE`). It is moved into
+NetworkManager's connection store on boot. This import has not been tested.
+
+### After boot
+
+- `ssh pi@ratos-nix-pi5.local` / `ssh pi@ratos-nix-pi4.local` (mDNS via Avahi)
+- Mainsail at `http://<hostname>.local/`; Moonraker listens on localhost only,
+  behind nginx
+- Kalico runs with a placeholder `printer.cfg` and reports
+  `mcu 'mcu': Unable to connect`, which is expected without an MCU
+- the root partition grows to fill the disk on first boot
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `flake.nix` | inputs, the two machines, `images.pi5` / `images.pi4` |
+| `modules/common.nix` | image layout, bootloader choice, user, SSH, NetworkManager, mDNS |
+| `modules/printer.nix` | Kalico (through the nixpkgs Klipper service), Moonraker, Mainsail |
+| `pkgs/kalico/default.nix` | the Kalico package |
+| `pkgs/kalico/ratos-extensions.nix` | which RatOS extensions go into Kalico |
+| `pkgs/pygam/default.nix` | pyGAM, needed by a RatOS extension |
+| `modules/pi5.nix`, `modules/pi4.nix` | board module, host name, `config.txt` settings |
+| `build.sh` | containerised build |
+
+## Approach for each board, and why
+
+Both boards use [`nvmd/nixos-raspberrypi`](https://github.com/nvmd/nixos-raspberrypi)
+(branch `main`, locked to the 2026-12-22 revision) on nixpkgs `nixos-26.05`:
+Raspberry Pi's own kernel (6.18.65) with the matching firmware release, a
+declarative `config.txt`, and the Raspberry Pi firmware loading the kernel and
+initrd directly from the FAT partition, without U-Boot.
+
+Options considered (NixOS wiki pages for Raspberry Pi, Pi 4 and Pi 5, as edited
+between July and November 2026, and the projects' own sources):
+
+| Option | Kernel | Boot chain | Verdict |
+| --- | --- | --- | --- |
+| nixpkgs generic aarch64 SD image | mainline | firmware → U-Boot → extlinux | Pi 5 boot files exist only on `nixos-unstable`, not in 26.05. Mainline kernel lacks the vendor camera, overlay and RP1 support a printer needs. |
+| nixpkgs image + `nixos-hardware` profile | vendor (pinned) | firmware → U-Boot → extlinux | Official-adjacent, but the wiki states U-Boot 2026.07 cannot continue a Pi 5 boot from NVMe and says nothing about USB mass storage. A boot path that depends on U-Boot reading the boot device is the wrong bet for a Pi 5 that boots from USB. |
+| `nix-community/raspberry-pi-nix` | vendor | firmware → kernel | Archived in March 2025. |
+| **`nvmd/nixos-raspberrypi`** | vendor, cached | firmware → kernel | Chosen. Only the EEPROM bootloader has to read the boot device, which is the same path Raspberry Pi OS uses for SD, USB and NVMe. Has a binary cache, so no kernel build. |
+
+**Pi 5.** Bootloader mode `kernel` (the project's default for Pi 5 images):
+`config.txt` sets `os_prefix=nixos/default/`, and each NixOS generation gets its
+own directory with kernel, initrd, `cmdline.txt`, device trees and overlays.
+Up to four older generations are kept for rollback (select one by editing
+`os_prefix`). Kernel is the BCM2712 build with 16K pages. The drivers on the
+USB boot path (RP1, xHCI, USB storage, UAS) are built into the kernel, so the
+initrd does not have to load anything to find the root filesystem. Root is
+mounted by label (`NIXOS_SD`), so the same image works from SD or USB.
+
+**Pi 4.** Same flake, same mode. The project's default for Pi 4 is U-Boot; it
+is overridden to `kernel` so both boards share one boot path and one rollback
+mechanism. The mode is not board-specific in the project's code, but Pi 4 with
+`kernel` is less travelled than Pi 4 with U-Boot. If it misbehaves on hardware,
+remove the `mkForce "kernel"` line in `common.nix` for Pi 4 to fall back.
+
+## What was verified
+
+- The flake evaluates for both machines (`build.sh check`).
+- Both images build.
+- Image inspection, both boards: MBR table; partition 1 FAT32 `FIRMWARE`, 1 GiB,
+  holding `config.txt`, Pi 4 `start*.elf`/`fixup*.dat`, and
+  `nixos/default/{kernel.img,initrd,cmdline.txt,*.dtb,overlays/}`; partition 2
+  ext4 `NIXOS_SD`, bootable flag, store paths registered (inspected before Kalico was added; not repeated after). `kernel.img` is
+  an ARM64 Image with 16K pages (Pi 5) or 4K pages (Pi 4). `config.txt` carries
+  `dtparam=spi=on`, `dtparam=i2c_arm=on`, and on Pi 5 `usb_max_current_enable=1`.
+- QEMU (`-M raspi4b`, software emulation) booting the Pi 4 image's own kernel,
+  initrd and device tree from a fresh copy of the image: system state `running`,
+  no failed units, 46 to 50 s to boot; root partition grown to 7 G on an
+  8 G card; `sshd`, NetworkManager, Avahi, Kalico, Moonraker, nginx active;
+  sshd reports password and keyboard-interactive login off, root login off;
+  Mainsail answers HTTP 200; Moonraker reports app `Kalico`, version
+  `20261228-gca40231-NixOS`, connected and in the expected `Unable to connect`
+  MCU error, with no restarts and no compile attempt in `klippy.log`; Moonraker
+  lists Kalico's `config_examples` and `docs` folders; the `ratos` object from
+  RatOS's extension is among the printer objects Moonraker reports; Wi-Fi firmware files present.
+
+Not verified, because it needs hardware: the firmware stage (EEPROM →
+`config.txt` → kernel), anything on Pi 5 (QEMU has no Pi 5 machine), USB boot,
+Wi-Fi association, Ethernet, mDNS on a real network, `/dev/spidev*` and
+`/dev/i2c-*` (created from `config.txt`, which QEMU does not read), and the
+Wi-Fi keyfile import.
+
+## Kalico
+
+nixpkgs has stock Klipper only (0.13.0-unstable-2026-03-21). The images run
+Kalico instead, from `pkgs/kalico/default.nix`, set as
+`services.klipper.package` in `modules/printer.nix`.
+
+- **Source.** `matti125/kalico`, branch `ratos/kalico`, as the flake input
+  `kalico`. `flake.lock` pins the commit (`ca402319` at the time of writing).
+  To take a newer commit, run `nix flake update kalico` in a Nix container, or
+  delete the `kalico` entry from `flake.lock` and build. Nothing moves it
+  silently.
+- **Why not an override of the nixpkgs `klipper` package.** That package
+  installs the contents of `klippy/` flat and compiles the C helper there.
+  Kalico's `klippy.py` imports `klippy` as a package from the parent directory,
+  so an override builds but then tries to run `gcc` at start-up. The Kalico
+  package keeps the upstream tree shape under `lib/kalico/`.
+- **C helper.** Compiled at build time with the Nix compiler. Kalico's
+  `-march=native -mtune=native` is removed: the build machine is not the Pi.
+  The build fails if the installed copy would still try to compile.
+- **Python.** Python 3.13 and library versions come from nixpkgs, not from the
+  pins in Kalico's `pyproject.toml` (numpy, greenlet, cffi, pyserial and
+  markupsafe differ). `matplotlib` and `scipy` are included because resonance
+  testing, load cell and INDX modules import them. The package with its
+  dependencies is 739 MiB.
+- **Version.** Kalico reports `<commit date>-g<short commit>-NixOS`, written to
+  `klippy/.version`; there is no git checkout at run time, so branch and
+  remote show as `?`.
+- **RatOS extensions.** The store is read-only, so nothing can be symlinked
+  into the Kalico checkout on the printer the way `ratos extensions register`
+  does on the Raspberry Pi OS image. The extensions are copied into
+  `klippy/extras` and `klippy/kinematics` when the package is built. The list
+  is in `pkgs/kalico/ratos-extensions.nix` and mirrors
+  `verify_registered_extensions` in `configuration/scripts/ratos-common.sh`:
+  - from `configuration/klippy` of this repository: `ratos`, `ratos_homing`,
+    `ratos_dual_carriage_extras`, `linear_movement_vibrations`,
+    `z_offset_probe`, `resonance_generator`, `fastconfig`, `named_offsets`,
+    `beacon_mesh`, `beacon_true_zero_correction`, `beacon_user_z_offset`,
+    `beacon_adaptive_heat_soak` with its training data, and the
+    `ratos_hybrid_corexy` kinematics;
+  - `beacon.py` from `beacon3d/beacon_klipper`, flake input `beacon`, pinned
+    in `flake.lock`;
+  - not `gcode_shell_command.py` (Kalico ships its own, as on the Raspberry Pi
+    OS image) and not `vaoc_led.py` (not registered there either).
+
+  An extension with the name of a module Kalico already ships fails the
+  build, and so does one that does not import. Changing an extension means
+  rebuilding the system, not editing a file on the printer.
+- **pyGAM.** `beacon_adaptive_heat_soak` needs `pygam`, which nixpkgs does not
+  have; it is packaged in `pkgs/pygam`. pyGAM 0.12.0 declares scipy < 1.17 and
+  nixpkgs has 1.17.1, so that limit is lifted. Fitting RatOS's heat soak model
+  with this combination works; results were not compared against the
+  Raspberry Pi OS image's scipy.
+
+Not done for Kalico:
+
+- **MCU firmware.** `services.klipper.firmwares` and `klipper-genconf` pass
+  this package to nixpkgs' `klipper-firmware`, which builds from its `src`.
+  That path was not built or tried.
+- **Linux host MCU** (`klipper_mcu`) is not built.
+- **`hub-ctrl`.** Kalico compiles this helper at run time with `gcc` when a
+  config asks it to power-cycle a USB hub. That will fail on this image.
+- **Cross compilation** is not handled; the package builds natively for
+  aarch64 only.
+- **Beacon firmware update** (`update_firmware.py` from the Beacon
+  repository, which the Raspberry Pi OS image runs on update) is not included.
+- **Moonraker extensions** (timelapse) are not included.
+- **No run against a real MCU.** Tested only up to the point where Kalico
+  starts, loads its config and fails to open the placeholder serial port. In
+  the build container a config with `ratos_hybrid_corexy` kinematics and the
+  sections `ratos`, `ratos_homing`, `fastconfig`, `named_offsets`,
+  `resonance_generator` and `gcode_shell_command` got that far. The Beacon
+  modules, `z_offset_probe`, `linear_movement_vibrations` and
+  `ratos_dual_carriage_extras` were only imported, not configured: they need
+  hardware sections.
+
+## Known gaps and risks
+
+### What makes Pi 5 support fragile
+
+- **Not booted on hardware.** Everything about the firmware stage on Pi 5 is
+  from reading sources and inspecting the image.
+- **Community dependency.** Pi 5 support with the vendor kernel rests on one
+  community flake and its Cachix cache. It is active (kernel and firmware
+  bumped within the last weeks), but it is not part of nixpkgs. If the cache
+  disappears, the kernel has to be compiled (not timed; expect an hour or
+  more on this Mac, far longer on a Pi). `flake.lock` protects against upstream changes, not against
+  the cache being garbage-collected.
+- **Bootloader mode in flux upstream.** The older `kernelboot` mode is
+  deprecated in favour of `kernel`; the module warns that defaults will change.
+  The mode is set explicitly here for that reason.
+- **Kernel and firmware must match.** The project ships them as bundles; an
+  update that takes one without the other can break boot. Update only through
+  the flake input.
+- **16K pages on Pi 5.** Some prebuilt software assumes 4K pages. Nothing in
+  this image is affected, but it is a known source of surprises (the project
+  offers a `page-size-16k` module for jemalloc users).
+- **FAT partition holds every generation.** Roughly 65 MB per generation;
+  1 GiB is reserved, four generations kept. Updates write kernels to FAT, so a
+  power cut during `nixos-rebuild switch` is a risk the Raspberry Pi OS image
+  has in the same form during `apt` kernel upgrades.
+- **USB power.** `usb_max_current_enable=1` is in `config.txt` as on the
+  Raspberry Pi OS image, but on the test Pi 5 that setting alone was not
+  enough when booting from a USB drive; the EEPROM setting
+  `PSU_MAX_CURRENT=5000` does the work there. The image does not and cannot
+  set EEPROM values. A proper 27 W supply makes both unnecessary.
+
+### Differences from the Raspberry Pi OS image
+
+- **Camera stack.** Not included. No crowsnest, ustreamer/camera-streamer or
+  libcamera tools; `camera_auto_detect=1` is set, so CSI cameras should be
+  detected by the kernel. `nixos-raspberrypi` packages `libcamera`, `libpisp`
+  and `rpicam-apps` for the vendor stack; crowsnest itself is not in nixpkgs.
+- **Device tree settings.** SPI and I2C are enabled as on Raspberry Pi OS, and
+  `i2c-dev` is loaded. Differences: the Raspberry Pi OS image applies
+  `dtoverlay=disable-bt` to free the primary UART for an MCU and removes the
+  serial console from the kernel command line; this image keeps Bluetooth's
+  claim on the UART and keeps `console=serial0` (useful while debugging boot,
+  wrong for a printer with a UART-connected MCU). The Raspberry Pi OS image
+  uses `vc4-fkms-v3d` on Pi 4 for BTT touch screens and sets `gpu_mem`; this
+  image uses full KMS and no `gpu_mem`. No CM4/CM5-specific handling was
+  reviewed.
+- **GPIO.** Groups `gpio`, `i2c`, `spi` and the Raspberry Pi udev rules are
+  present and `pi` is a member. Klipper's Linux host MCU process
+  (`klipper_mcu`) is not built or started.
+- **Image size.** 5.4 GiB. `linux-firmware` alone is 840 MiB because all
+  redistributable firmware is enabled; restricting it to the Raspberry Pi
+  wireless firmware is the obvious first cut.
+- **Wi-Fi regulatory domain** is not set (Raspberry Pi OS sets it at first
+  boot). 5 GHz channels may be unavailable until it is.
+- **Read-only system.** `/etc` and the software are generated from this flake;
+  changes made by hand on the printer are lost or impossible. That is the point
+  of the exercise, and also the main thing the configurator's update path
+  (Moonraker pulling a deployment branch, scripts editing system files) will
+  have to be redesigned around. Moonraker's update manager is not configured.
+- **Not present at all:** the RatOS configurator, its hooks and CLI, the RatOS
+  Klipper configuration (macros, board and printer definitions),
+  KlipperScreen, timelapse, log rotation as RatOS sets it up, swap.
+- **Test-rig settings** that must be revisited before anything is released:
+  passwordless `sudo`, serial console enabled.
+
+### Build environment
+
+- The Nix store volume grows with each build; `build.sh` deletes the store
+  copies of the images after exporting them. To reclaim everything:
+  `docker volume rm ratos-nixos-store` (the next build downloads again).
+- Builds run with the Nix sandbox off (the `nixos/nix` container default).
+  Enabling it needs a privileged container.

@@ -1,0 +1,6 @@
+# Built images and build records
+/out/
+# Public key(s) for user `pi`, if placed here by hand (build.sh does not need it)
+/authorized_keys
+/result
+/result-*
