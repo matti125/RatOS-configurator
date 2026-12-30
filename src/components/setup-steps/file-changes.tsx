@@ -67,12 +67,15 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 		setIsDiffModalOpen(true);
 	}, []);
 
+	// An initialised printer.cfg belongs to the user. The server refuses to write it, so don't offer to.
+	const isUserOwned = file.userOwned === true;
 	const wouldOtherwiseBeWritten =
 		(file.state === 'changed' && (file.overwrite || isMarkedOverwritten)) ||
 		file.state === 'created' ||
 		file.state === 'removed';
-	const isOverwritable = file.state === 'changed';
-	const isIgnorable = file.state === 'created' || file.state === 'removed' || file.state === 'changed';
+	const isOverwritable = file.state === 'changed' && !isUserOwned;
+	const isIgnorable =
+		!isUserOwned && (file.state === 'created' || file.state === 'removed' || file.state === 'changed');
 	const isIgnored = isMarkedIgnored;
 	const isOverwritten = isMarkedOverwritten || (file.overwrite && file.exists);
 	const needsExplicitAction =
@@ -82,7 +85,7 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 	const isChanged = file.state === 'changed' && !isIgnored && isOverwritten;
 
 	const actions = useMemo(() => {
-		if (file.fileName === 'RatOS.cfg') {
+		if (file.fileName === 'RatOS.cfg' || isUserOwned) {
 			return [];
 		}
 		let skip: null | Action = null;
@@ -140,6 +143,7 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 		addFileToOverwrite,
 		file.fileName,
 		file.state,
+		isUserOwned,
 		isIgnorable,
 		isIgnored,
 		isMarkedIgnored,
@@ -152,6 +156,9 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 	]);
 
 	const fileState: Intents = useMemo(() => {
+		if (isUserOwned) {
+			return 'indeterminate';
+		}
 		if (needsExplicitAction) {
 			return 'danger';
 		}
@@ -177,7 +184,7 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 			}
 		}
 		return 'indeterminate';
-	}, [file.overwrite, file.state, isIgnored, isOverwritten, needsExplicitAction]);
+	}, [file.overwrite, file.state, isIgnored, isOverwritten, isUserOwned, needsExplicitAction]);
 
 	const [shouldPing] = useChangeEffect([fileState], 4000);
 
@@ -227,17 +234,19 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 										: 'gray'
 						}
 					>
-						{file.state === 'changed'
-							? file.changedFromConfig
-								? 'Pending changes'
-								: 'Changed on disk'
-							: file.state === 'created'
-								? 'New file'
-								: file.state === 'removed'
-									? 'Deleted'
-									: 'No updates'}
+						{isUserOwned
+							? 'Your file'
+							: file.state === 'changed'
+								? file.changedFromConfig
+									? 'Pending changes'
+									: 'Changed on disk'
+								: file.state === 'created'
+									? 'New file'
+									: file.state === 'removed'
+										? 'Deleted'
+										: 'No updates'}
 					</Badge>
-					{file.changedOnDisk && (
+					{file.changedOnDisk && !isUserOwned && (
 						<Badge size="sm" color="sky">
 							Changed on disk
 						</Badge>
@@ -245,16 +254,26 @@ const ChangedFile: React.FC<ChangedFileProps> = (props) => {
 				</div>
 				<div className="mt-1 flex items-center gap-x-2 text-xs leading-5 text-zinc-500 dark:text-zinc-400">
 					<p className="">
-						{file.state === 'changed' &&
+						{isUserOwned &&
+							(file.state === 'changed' && file.changedFromConfig
+								? 'This file is yours and will not be changed. The template differs from what it was when you last saved: view the diff if you want to apply any of it by hand.'
+								: 'This file is yours and will not be changed.')}
+						{!isUserOwned &&
+							file.state === 'changed' &&
 							(isOverwritten && !isIgnored
 								? 'File will be backed up and overwritten.' +
 									(file.fileName != 'RatOS.cfg' ? ` Any changes you've made can be recovered from the backup.` : '')
 								: !needsExplicitAction
 									? 'File will be skipped.'
 									: 'Please review the changes and make a decision.')}
-						{file.state === 'created' && (isIgnored ? 'File will be skipped.' : 'File will be created.')}
-						{file.state === 'removed' && (!isIgnored ? 'File will be deleted.' : 'File will remain untouched.')}
-						{file.state === 'unchanged' &&
+						{!isUserOwned &&
+							file.state === 'created' &&
+							(isIgnored ? 'File will be skipped.' : 'File will be created.')}
+						{!isUserOwned &&
+							file.state === 'removed' &&
+							(!isIgnored ? 'File will be deleted.' : 'File will remain untouched.')}
+						{!isUserOwned &&
+							file.state === 'unchanged' &&
 							(file.changedOnDisk ? 'File has user modifications.' : 'File remains untouched.')}
 					</p>
 				</div>

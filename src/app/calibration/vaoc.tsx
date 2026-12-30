@@ -3,8 +3,8 @@
 import { useWebRTC } from '@/app/_hooks/webrtc';
 import React, { useCallback, useEffect } from 'react';
 import { twJoin, twMerge } from 'tailwind-merge';
-import { initialCameraSettings } from '@/app/calibration/vaoc-settings-dialog';
-import { useMoonrakerState, usePrinterObjectSubscription } from '@/moonraker/hooks';
+import { usePrinterObjectSubscription } from '@/moonraker/hooks';
+import { useVaocCameraSettings } from '@/app/calibration/camera-settings';
 import { Spinner } from '@/components/common/spinner';
 import { useGestures, useSpatialMapping, useUIState, useVideoState } from '@/app/calibration/hooks';
 import { Toolbars } from '@/app/calibration/toolbars';
@@ -18,7 +18,7 @@ export const VAOC = () => {
 	const { videoRef, connectionState } = useWebRTC(videoState.url + '/webrtc', videoState.onStreamStats);
 	const isConnected = connectionState === 'connected';
 
-	const [settings, setSettings, settingsQuery] = useMoonrakerState('RatOS', 'camera-settings', initialCameraSettings);
+	const [settings, setSettings, settingsQuery] = useVaocCameraSettings();
 	const uiState = useUIState();
 	const spatialMapping = useSpatialMapping({
 		settings,

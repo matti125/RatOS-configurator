@@ -33,6 +33,7 @@ import {
 	PrinterConfiguration,
 	SerializedPartialPrinterConfiguration,
 	SerializedPrinterConfiguration,
+	VaocCameraSettings,
 } from '@/zods/printer-configuration';
 import {
 	PartialToolheadConfiguration,
@@ -73,7 +74,14 @@ import { BoardWithDetectionStatus } from '@/zods/boards';
 import { QueryLike, RouterLike } from '@trpc/react-query/shared';
 import { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
 import { ToolheadHelper, ToolheadSuffix } from '@/helpers/toolhead';
-import { getLastPrinterSettings, hasLastPrinterSettings, savePrinterSettings } from '@/server/helpers/printer-settings';
+import {
+	getLastPrinterSettings,
+	getVaocCameraSettings,
+	hasLastPrinterSettings,
+	savePrinterSettings,
+	saveVaocCameraSettings,
+	syncLegacyPrinterSettings,
+} from '@/server/helpers/printer-settings';
 import { PrinterAxis } from '@/zods/motion';
 import { ServerCache, cacheAsyncDirectoryFn } from '@/server/helpers/cache';
 import { klipperRestart, PermittedServices, serviceRestart } from '@/server/helpers/klipper';
@@ -221,6 +229,32 @@ export const getPrinters = async <T extends boolean = false>(
 			return p;
 		}),
 	) as MaybePrinterWithResolvedToolhead<T>[];
+};
+
+export const PRINTER_CFG = 'printer.cfg';
+
+/**
+ * Files RatOS must never write, no matter what a template or a client asks for:
+ * anything under local/ (the user's own includes) and anything outside the klipper config directory.
+ */
+export const isNeverWrittenFile = (fileName: string) => {
+	const normalized = path.posix.normalize(fileName.replace(/\\/g, '/'));
+	return (
+		path.posix.isAbsolute(normalized) ||
+		normalized === '..' ||
+		normalized.startsWith('../') ||
+		normalized === 'local' ||
+		normalized.startsWith('local/')
+	);
+};
+
+export type GenerationOptions = {
+	/**
+	 * Replace an initialised printer.cfg with a fresh one from the template (the existing file is backed up
+	 * and its SAVE_CONFIG block is carried over). This is the only way an initialised printer.cfg gets written,
+	 * and it's deliberately not reachable through `overwriteFiles`.
+	 */
+	resetPrinterCfg?: boolean;
 };
 
 const isPrinterCfgInitialized = async () => {
@@ -469,6 +503,8 @@ type FilesToWrite = {
 	fileName: string;
 	content: string;
 	overwrite: boolean;
+	/** The file belongs to the user (an initialised printer.cfg). It's only shown for reference, never written. */
+	userOwned?: boolean;
 	exists?: boolean;
 	diskContent?: string | null;
 	lastSavedContent?: string | null;
@@ -499,6 +535,7 @@ export const portModifications = async (file: string, content: string) => {
 export const getFilesToWrite = async (
 	config: PrinterConfiguration,
 	overwriteFiles?: string[],
+	options?: GenerationOptions,
 ): Promise<FilesToWrite> => {
 	const utils = await constructKlipperConfigUtils(config);
 	const extrasGenerator = constructKlipperConfigExtrasGenerator(config, utils, overwriteFiles);
@@ -514,19 +551,32 @@ export const getFilesToWrite = async (
 		(await Promise.resolve(initialPrinterCfg(config, helper))).trim(),
 	);
 	const extras: FilesToWrite = extrasGenerator.getFilesToWrite();
+	// Once printer.cfg is initialised it belongs to the user.
+	const printerCfgIsUserOwned = (await isPrinterCfgInitialized()) && options?.resetPrinterCfg !== true;
 	return [
 		{ fileName: 'RatOS.cfg', content: renderedTemplate, overwrite: true, order: 0 } as Unpacked<FilesToWrite>,
 		{
-			fileName: 'printer.cfg',
+			fileName: PRINTER_CFG,
 			order: 1,
 			content: renderedPrinterCfg,
-			overwrite: !(await isPrinterCfgInitialized()),
+			overwrite: !printerCfgIsUserOwned,
+			userOwned: printerCfgIsUserOwned,
 		} as Unpacked<FilesToWrite>,
 	]
 		.concat(extras)
+		.filter((f) => {
+			if (isNeverWrittenFile(f.fileName)) {
+				getLogger().warn(`Refusing to generate ${f.fileName}: RatOS never writes to that location.`);
+				return false;
+			}
+			return true;
+		})
 		.map((f) => {
 			const fileWithExists: Unpacked<FilesToWrite> = { ...f, exists: false, diskContent: null };
-			if (overwriteFiles?.includes(fileWithExists.fileName) || overwriteFiles?.includes('*')) {
+			if (fileWithExists.userOwned) {
+				// Not negotiable through overwriteFiles, not even with '*'.
+				fileWithExists.overwrite = false;
+			} else if (overwriteFiles?.includes(fileWithExists.fileName) || overwriteFiles?.includes('*')) {
 				fileWithExists.overwrite = true;
 			}
 			fileWithExists.exists = existsSync(path.join(environment.KLIPPER_CONFIG_PATH, fileWithExists.fileName));
@@ -548,13 +598,20 @@ export const getFilesToWrite = async (
 
 const BACKUPS_TO_KEEP = 5;
 
-const generateKlipperConfiguration = async <T extends boolean>(
+export const generateKlipperConfiguration = async <T extends boolean>(
 	config: PrinterConfiguration,
 	overwriteFiles?: string[],
 	skipFiles?: string[],
+	options?: GenerationOptions & {
+		/**
+		 * The configuration was read from the printer description, so the description is already up to date
+		 * and must be left exactly as the user wrote it.
+		 */
+		fromDescription?: boolean;
+	},
 ): Promise<T extends true ? string : { fileName: string; action: FileAction; err?: unknown }[]> => {
 	const environment = serverSchema.parse(process.env);
-	const filesToWrite = await getFilesToWrite(config, overwriteFiles);
+	const filesToWrite = await getFilesToWrite(config, overwriteFiles, options);
 	const results: { fileName: string; action: FileAction; err?: unknown }[] = await Promise.all(
 		filesToWrite.map(async (file) => {
 			let action: FileAction = 'created';
@@ -562,6 +619,11 @@ const generateKlipperConfiguration = async <T extends boolean>(
 			// Sanitize fileName for last-saved tracking (replace path separators with underscores)
 			const sanitizedFileName = file.fileName.replace(/\//g, '_');
 			let lastSavedPath = path.join(environment.RATOS_DATA_DIR, `last-${sanitizedFileName}`);
+			if (file.userOwned || isNeverWrittenFile(file.fileName)) {
+				// Belt and braces: getFilesToWrite already cleared `overwrite`, but nothing below may ever
+				// touch a user owned file, so don't rely on that alone.
+				return { fileName: file.fileName, action: 'skipped' };
+			}
 			try {
 				await access(finalPath, constants.F_OK);
 				// At this point we know the file exists.
@@ -658,8 +720,13 @@ const generateKlipperConfiguration = async <T extends boolean>(
 		);
 	}
 	try {
-		await savePrinterSettings(serializePrinterConfiguration(config));
+		if (options?.fromDescription) {
+			await syncLegacyPrinterSettings(serializePrinterConfiguration(config));
+		} else {
+			await savePrinterSettings(serializePrinterConfiguration(config));
+		}
 	} catch (e) {
+		getLogger().error(e);
 		throw new Error(
 			"Couldn't backup your current printer settings to disk, but your klipper configuration has been generated.",
 		);
@@ -698,6 +765,7 @@ export const compareSettings = async (newSettings: SerializedPrinterConfiguratio
 					exists: f.exists,
 					diskContent: f.diskContent ?? null,
 					overwrite: f.overwrite,
+					userOwned: f.userOwned,
 					order: f.order,
 					state: 'created' as const,
 				} satisfies Unpacked<FilesToWriteWithState> as Unpacked<FilesToWriteWithState>;
@@ -737,6 +805,7 @@ export const compareSettings = async (newSettings: SerializedPrinterConfiguratio
 					exists: f.exists,
 					diskContent: f.diskContent ?? null,
 					overwrite: f.overwrite,
+					userOwned: f.userOwned,
 					order: f.order,
 					state: 'removed' as const,
 				} satisfies Unpacked<FilesToWriteWithState> as Unpacked<FilesToWriteWithState>;
@@ -797,6 +866,7 @@ export const compareSettings = async (newSettings: SerializedPrinterConfiguratio
 					diff: diff,
 					exists: f.exists,
 					overwrite: f.overwrite,
+					userOwned: f.userOwned,
 					diskContent: f.diskContent ?? null,
 					changedOnDisk: oldFile.diskContent !== oldFile.content,
 					changedFromConfig:
@@ -853,6 +923,7 @@ export const compareSettings = async (newSettings: SerializedPrinterConfiguratio
 					diff: diff,
 					exists: f.exists,
 					overwrite: f.overwrite,
+					userOwned: f.userOwned,
 					diskContent: f.diskContent ?? null,
 					changedOnDisk: oldFile.diskContent !== oldFile.content,
 					changedFromConfig:
@@ -910,8 +981,13 @@ export const regenerateKlipperConfiguration = async <T extends boolean = false>(
 	fromFile?: string,
 	overwriteFiles?: string[],
 	skipFiles?: string[],
+	options?: GenerationOptions,
 ) => {
-	return await generateKlipperConfiguration<T>(await getLastPrinterSettings(fromFile), overwriteFiles, skipFiles);
+	return await generateKlipperConfiguration<T>(await getLastPrinterSettings(fromFile), overwriteFiles, skipFiles, {
+		...options,
+		// Without an explicit file the printer description is the input, and it's left untouched.
+		fromDescription: fromFile == null,
+	});
 };
 
 const getToolhead = async <
@@ -1161,15 +1237,49 @@ export const printerRouter = router({
 		.query(async (ctx) => {
 			return await deserializeToolheadConfiguration(ctx.input.config, ctx.input.printerConfig ?? {});
 		}),
+	/**
+	 * The printer description (ratos-printer.json) resolved into the objects the wizard works with.
+	 * The client uses this to make the wizard follow the file rather than whatever is in moonraker's database.
+	 */
+	getDescriptionState: publicProcedure.query(async () => {
+		if (!hasLastPrinterSettings()) {
+			return null;
+		}
+		const description = await getLastPrinterSettings(undefined, true);
+		const config = await deserializePrinterConfiguration(description);
+		return {
+			description,
+			size: config.size,
+			toolheads: config.toolheads,
+			controllerFan: config.controllerFan,
+		};
+	}),
+	getVaocCameraSettings: publicProcedure.output(VaocCameraSettings.nullable()).query(async () => {
+		return await getVaocCameraSettings();
+	}),
+	saveVaocCameraSettings: publicProcedure
+		.input(VaocCameraSettings)
+		.output(z.boolean())
+		.mutation(async ({ input }) => {
+			return await saveVaocCameraSettings(input);
+		}),
 	printercfgStatus: publicProcedure.query(async () => {
 		return {
 			isInitialized: await isPrinterCfgInitialized(),
 		};
 	}),
 	regenerateConfiguration: publicProcedure
-		.input(z.object({ overwriteFiles: z.array(z.string()).optional(), skipFiles: z.array(z.string()).optional() }))
+		.input(
+			z.object({
+				overwriteFiles: z.array(z.string()).optional(),
+				skipFiles: z.array(z.string()).optional(),
+				resetPrinterCfg: z.boolean().optional(),
+			}),
+		)
 		.mutation(async ({ input }) => {
-			const res = await regenerateKlipperConfiguration(undefined, input.overwriteFiles, input.skipFiles);
+			const res = await regenerateKlipperConfiguration(undefined, input.overwriteFiles, input.skipFiles, {
+				resetPrinterCfg: input.resetPrinterCfg,
+			});
 			if (res.some((r) => r.action === 'created' || r.action === 'overwritten')) {
 				const servicesToRestart: PermittedServices[] | undefined = res.some(
 					(r) => r.fileName === 'crowsnest.conf' && (r.action === 'created' || r.action === 'overwritten'),

@@ -374,9 +374,25 @@ program
 	.command('config')
 	.description('Commands for managing the RatOS configuration')
 	.command('regenerate')
-	.option('-o, --overwrite-all', "Overwrite all existing files, even if they haven't been modified")
-	.option('-p, --overwrite-printer-cfg', "Overwrite the printer.cfg file, even if it hasn't been modified")
+	.description(
+		'Regenerate the klipper configuration from the printer description (ratos-printer.json in the klipper config directory)',
+	)
+	.option(
+		'-o, --overwrite-all',
+		'Overwrite all RatOS generated files, even if they have been modified. Never touches an initialised printer.cfg or anything in local/',
+	)
+	.option(
+		'--reset-printer-cfg',
+		'Replace printer.cfg with a fresh one from the printer template. Your current printer.cfg is backed up next to it and the SAVE_CONFIG block is kept, everything else you changed in it is lost',
+	)
+	.option('-p, --overwrite-printer-cfg', 'Removed, use --reset-printer-cfg')
 	.action(async (options) => {
+		if (options.overwritePrinterCfg) {
+			return renderError(
+				'--overwrite-printer-cfg has been removed because printer.cfg is yours once it is set up. Use --reset-printer-cfg if you really want to replace it with a fresh one (a backup is made).',
+				{ exitCode: 2 },
+			);
+		}
 		try {
 			const client = createTRPCProxyClient<AppRouter>({
 				links: [
@@ -389,10 +405,10 @@ program
 			if (options.overwriteAll) {
 				overwriteFiles.push('*');
 			}
-			if (options.overwritePrinterCfg) {
-				overwriteFiles.push('printer.cfg');
-			}
-			const result = await client['printer'].regenerateConfiguration.mutate({ overwriteFiles: overwriteFiles });
+			const result = await client['printer'].regenerateConfiguration.mutate({
+				overwriteFiles: overwriteFiles,
+				resetPrinterCfg: options.resetPrinterCfg === true,
+			});
 			renderApiResults(
 				result.map((file) => {
 					let action =
