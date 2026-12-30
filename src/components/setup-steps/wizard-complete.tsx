@@ -321,6 +321,7 @@ export const ConfirmConfig: React.FC<StepScreenProps> = (props) => {
 			f.state === 'changed' &&
 			f.changedFromConfig === true &&
 			f.overwrite === false &&
+			f.userOwned !== true &&
 			!filesToIgnore.includes(f.fileName) &&
 			!filesToOverwrite.includes(f.fileName),
 	);

@@ -147,6 +147,32 @@ export const SerializedPartialPrinterConfiguration = SerializedPrinterConfigurat
 	.strict()
 	.partial();
 
+/**
+ * VAOC camera calibration. Not part of the generated klipper config, but it belongs to the printer
+ * (the scale is calibrated against the camera that's mounted on it), so it's stored in the printer description.
+ */
+export const VaocCameraSettings = z
+	.object({
+		pixelPrMm: z.number().positive(),
+		outerNozzleDiameter: z.number().positive(),
+		flipVertical: z.boolean(),
+		flipHorizontal: z.boolean(),
+	})
+	.strict();
+
+/**
+ * Keys that may appear in the printer description file (ratos-printer.json) next to the keys of
+ * SerializedPrinterConfiguration. They are kept out of the printer configuration schemas on purpose:
+ * they don't affect config generation and the wizard doesn't edit them.
+ */
+export const PrinterDescriptionExtras = z
+	.object({
+		vaocCamera: VaocCameraSettings.optional(),
+	})
+	.strict();
+
+export type VaocCameraSettings = z.infer<typeof VaocCameraSettings>;
+export type PrinterDescriptionExtras = z.infer<typeof PrinterDescriptionExtras>;
 export type PrinterConfiguration = z.infer<typeof PrinterConfiguration>;
 export type PartialPrinterConfiguration = z.infer<typeof PartialPrinterConfiguration>;
 export type SerializedPrinterConfiguration = z.infer<typeof SerializedPrinterConfiguration>;

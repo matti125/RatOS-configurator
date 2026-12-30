@@ -135,7 +135,32 @@ describe('RatOS CLI', async () => {
 
 			await program.parseAsync(['node', 'ratos', 'config', 'regenerate']);
 
-			expect(mockTrpcClient.printer.regenerateConfiguration.mutate).toHaveBeenCalled();
+			expect(mockTrpcClient.printer.regenerateConfiguration.mutate).toHaveBeenCalledWith({
+				overwriteFiles: [],
+				resetPrinterCfg: false,
+			});
+		});
+
+		test('--overwrite-all does not reset printer.cfg', async () => {
+			mockTrpcClient.printer.regenerateConfiguration.mutate.mockResolvedValue([]);
+
+			await program.parseAsync(['node', 'ratos', 'config', 'regenerate', '--overwrite-all']);
+
+			expect(mockTrpcClient.printer.regenerateConfiguration.mutate).toHaveBeenLastCalledWith({
+				overwriteFiles: ['*'],
+				resetPrinterCfg: false,
+			});
+		});
+
+		test('--reset-printer-cfg is the explicit printer.cfg reset', async () => {
+			mockTrpcClient.printer.regenerateConfiguration.mutate.mockResolvedValue([]);
+
+			await program.parseAsync(['node', 'ratos', 'config', 'regenerate', '--reset-printer-cfg']);
+
+			// Commander keeps option values between parses, so only look at the flag under test.
+			expect(mockTrpcClient.printer.regenerateConfiguration.mutate).toHaveBeenLastCalledWith(
+				expect.objectContaining({ resetPrinterCfg: true }),
+			);
 		});
 	});
 
