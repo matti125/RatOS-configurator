@@ -6,7 +6,7 @@
     raspberry-pi-4.base # vendor kernel (linux_rpi4), firmware, config.txt, udev rules
   ];
 
-  networking.hostName = "ratos-nix-pi4";
+  ratos.defaultHostName = "ratos-nix-pi4";
 
   hardware.raspberry-pi.config.all = {
     # What the Raspberry Pi OS image turns on for printer hardware.

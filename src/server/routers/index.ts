@@ -1,4 +1,6 @@
 // src/server/router/index.ts
+import { getKlipperVersion, getRatOSVersion } from '@/server/helpers/version';
+import { getPlatform } from '@/server/platform';
 import { statSync } from 'fs';
 
 import { wifiRouter } from '@/server/routers/wifi';
@@ -38,14 +40,10 @@ export const appRouter = router({
 			);
 		}),
 	version: publicProcedure.query(async () => {
-		return (await promisify(exec)('git describe --tags --always', {
-			cwd: process.env.RATOS_CONFIGURATION_PATH,
-		}).then(({ stdout }) => stdout.trim())) as GitVersion;
+		return await getRatOSVersion();
 	}),
 	klipperVersion: publicProcedure.query(async () => {
-		return (await promisify(exec)('git describe --tags --always', { cwd: process.env.KLIPPER_DIR }).then(({ stdout }) =>
-			stdout.trim(),
-		)) as GitVersion;
+		return await getKlipperVersion();
 	}),
 	osVersion: publicProcedure.query(async () => {
 		if (process.env.NODE_ENV === 'development') {
@@ -82,7 +80,9 @@ export const appRouter = router({
 	}),
 	reboot: publicProcedure.mutation(async () => {
 		setTimeout(() => {
-			promisify(exec)('reboot');
+			getPlatform()
+				.reboot()
+				.catch((e) => getLogger().error(e, 'Failed to reboot'));
 		}, 500);
 		return {
 			result: 'success',

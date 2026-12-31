@@ -4,6 +4,7 @@ import { exec } from 'child_process';
 import { promisify } from 'util';
 import { TRPCError } from '@trpc/server';
 import { runSudoScript } from '@/server/helpers/run-script';
+import { getPlatform } from '@/server/platform';
 import {
 	AutoFlashableBoard,
 	Board,
@@ -109,7 +110,7 @@ export const compileFirmware = async <T extends boolean>(
 		const klipperOut = path.join(environment.KLIPPER_DIR, 'out', `klipper${extension}`);
 		const firmwareDest = path.join(environment.RATOS_DATA_DIR, binaryName);
 		existsSync(firmwareDest) && (await unlink(firmwareDest));
-		compileResult = await runSudoScript('klipper-compile.sh');
+		compileResult = await getPlatform().runPrivilegedScript('klipper-compile.sh');
 		if (existsSync(klipperOut)) {
 			await copyFile(klipperOut, firmwareDest);
 		} else if (!board.isHost) {
@@ -412,8 +413,8 @@ export const mcuRouter = router({
 							current.flashScript,
 						);
 						flashResult = b.toolhead
-							? await runSudoScript('flash-path.sh', getBoardSerialPath(b.board, b.toolhead))
-							: await runSudoScript('board-script.sh', flashScript);
+							? await getPlatform().runPrivilegedScript('flash-path.sh', getBoardSerialPath(b.board, b.toolhead))
+							: await getPlatform().runPrivilegedScript('board-script.sh', flashScript);
 					} catch (e) {
 						const message = e instanceof Error ? e.message : e;
 						throw new TRPCError({
@@ -488,10 +489,14 @@ export const mcuRouter = router({
 					ctx.board.flashScript,
 				);
 				flashResult = input.flashPath
-					? await runSudoScript('flash-path.sh', getBoardSerialPath(ctx.board, ctx.toolhead), input.flashPath)
+					? await getPlatform().runPrivilegedScript(
+							'flash-path.sh',
+							getBoardSerialPath(ctx.board, ctx.toolhead),
+							input.flashPath,
+						)
 					: ctx.toolhead
-						? await runSudoScript('flash-path.sh', getBoardSerialPath(ctx.board, ctx.toolhead))
-						: await runSudoScript('board-script.sh', flashScript);
+						? await getPlatform().runPrivilegedScript('flash-path.sh', getBoardSerialPath(ctx.board, ctx.toolhead))
+						: await getPlatform().runPrivilegedScript('board-script.sh', flashScript);
 			} catch (e) {
 				const message = e instanceof Error ? e.message : e;
 				throw new TRPCError({
@@ -550,7 +555,10 @@ export const mcuRouter = router({
 				});
 			}
 			try {
-				const flashResult = await runSudoScript('dfu-flash.sh', getBoardSerialPath(ctx.board, ctx.toolhead));
+				const flashResult = await getPlatform().runPrivilegedScript(
+					'dfu-flash.sh',
+					getBoardSerialPath(ctx.board, ctx.toolhead),
+				);
 				return flashResult.stdout;
 			} catch (e) {
 				throw new TRPCError({

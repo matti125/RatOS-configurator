@@ -1,3 +1,4 @@
+import { getPlatform } from '@/server/platform';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
@@ -44,6 +45,13 @@ const saveExtensions = (extensions: z.infer<typeof klippyExtensions>) => {
 export const symlinkKlippyExtensions = async (errorIfExists?: boolean) => {
 	const environment = serverSchema.parse(process.env);
 	const currentExtensions = getExtensions();
+	if (!getPlatform().linksExtensionsAtRuntime) {
+		return {
+			report: 'Klipper extensions are part of the installed software on this system, nothing to link.',
+			cleanedUpExtensions: [] as typeof currentExtensions,
+			symlinkResults: [] as { result: 'success' | 'error'; message: string }[],
+		};
+	}
 	return await symlinkExtensions({
 		extensions: currentExtensions,
 		options: {

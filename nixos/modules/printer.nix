@@ -12,6 +12,7 @@
   pkgs,
   mkKalico,
   ratosConfigurationSrc,
+  ratosConfiguratorSrc,
   ...
 }:
 
@@ -31,6 +32,24 @@ let
   ratosConfiguration = pkgs.callPackage ../pkgs/ratos-configuration {
     src = ratosConfigurationSrc;
   };
+
+  # RatOS's udev rules: /dev/RatOS/<serial> for every Klipper board, the VAOC
+  # camera, and one rule file per supported board giving it a stable name.
+  # On the Raspberry Pi OS image they are linked into /etc/udev/rules.d.
+  ratosUdevRules = pkgs.runCommand "ratos-udev-rules" { } ''
+    mkdir -p $out/lib/udev/rules.d
+    cp ${ratosConfiguratorSrc}/scripts/ratos.rules $out/lib/udev/rules.d/97-ratos.rules
+    cp ${ratosConfiguratorSrc}/scripts/vaoc.rules $out/lib/udev/rules.d/97-vaoc.rules
+    for rules in ${ratosConfiguration}/boards/*/*.rules; do
+      # The board rules run a script from the configuration; point them at
+      # the store instead of at the link in the user's config directory.
+      # Two board files end in a line that only matches (ACTION=="remove",
+      # ENV{DEVLINKS}=="...") and does nothing; NixOS's rule check rejects it.
+      sed -e 's|/home/pi/printer_data/config/RatOS/|${ratosConfiguration}/|g' \
+        -e '/^ACTION=="remove", ENV{DEVLINKS}=="[^"]*"[[:space:]]*$/d' "$rules" \
+        > $out/lib/udev/rules.d/$(basename "$rules")
+    done
+  '';
 
   # What a printer starts with before the configurator has run, as on the
   # Raspberry Pi OS image. Written once; after that printer.cfg belongs to the
@@ -52,7 +71,12 @@ let
 in
 {
   users.groups.${group} = { };
-  users.users.${user}.group = group;
+  # The host MCU's serial port is a pseudo-terminal, which belongs to group
+  # `tty` (the user is in that group on the Raspberry Pi OS image too).
+  users.users.${user} = {
+    inherit group;
+    extraGroups = [ "tty" ];
+  };
 
   services.klipper = {
     enable = true;
@@ -167,6 +191,8 @@ in
     "L+ ${dataDir}/config/RatOS - - - - ${ratosConfiguration}"
     "L+ ${home}/.ratos.env.system - - - - ${ratosEnv}"
   ];
+
+  services.udev.packages = [ ratosUdevRules ];
 
   environment.systemPackages = [
     kalico

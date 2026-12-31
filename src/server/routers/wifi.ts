@@ -1,21 +1,16 @@
-import { promisify } from 'util';
-import { exec } from 'child_process';
-import { getWirelessInterface, scan } from '@/server/helpers/iw';
-import { getScriptRoot } from '@/server/helpers/file-operations';
+import { getWirelessInterface } from '@/server/helpers/iw';
+import { getPlatform } from '@/server/platform';
 import { hostnameInput, joinInput } from '@/helpers/validators/wifi';
 import { getLogger } from '@/server/helpers/logger';
-import { runSudoScript } from '@/server/helpers/run-script';
 import { publicProcedure, router } from '@/server/trpc';
 import { TRPCError } from '@trpc/server';
-import path from 'path';
 import { z } from 'zod';
 import { wifiFixture } from '@/data/wifi-fixture';
 
 export const wifiRouter = router({
 	hostname: publicProcedure.input(hostnameInput).mutation(async ({ input }) => {
-		const scriptRoot = getScriptRoot();
 		try {
-			const result = await promisify(exec)(`sudo ${path.join(scriptRoot, 'change-hostname.sh')} ${input.hostname}`);
+			await getPlatform().setHostname(input.hostname);
 		} catch (e) {
 			if (e instanceof Error) {
 				getLogger().error(e.message);
@@ -32,14 +27,7 @@ export const wifiRouter = router({
 	}),
 	join: publicProcedure.input(joinInput).mutation(async ({ input }) => {
 		try {
-			await runSudoScript(
-				'add-wifi-network.sh',
-				input.ssid,
-				input.passphrase,
-				input.country ?? 'GB',
-				input.frequencies,
-				input.hidden ? 'hidden' : 'shown',
-			);
+			await getPlatform().saveWifiNetwork(input);
 		} catch (e) {
 			if (e instanceof Error) {
 				getLogger().error(e.message);
@@ -66,7 +54,7 @@ export const wifiRouter = router({
 			});
 		}
 		try {
-			return await scan(wirelessInterface, { apForce: true, showHidden: input.showHidden });
+			return await getPlatform().scanWifi(wirelessInterface, { showHidden: input.showHidden });
 		} catch (e) {
 			if (e instanceof Error) {
 				getLogger().error(e.message);

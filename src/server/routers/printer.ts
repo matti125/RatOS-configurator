@@ -95,6 +95,7 @@ import objectHash from 'object-hash';
 import { getDefaultNozzle } from '@/data/nozzles';
 import { extractLinesFromFile, getScriptRoot, searchFileByLine } from '@/server/helpers/file-operations';
 import { runSudoScript } from '@/server/helpers/run-script';
+import { getPlatform } from '@/server/platform';
 import { UnconnectedHardwareInstance } from '@/zods/template-api';
 
 function isNodeError(error: any): error is NodeJS.ErrnoException {
@@ -1443,7 +1444,7 @@ export const printerRouter = router({
 		}),
 	flashBeacon: publicProcedure.mutation(async () => {
 		const environment = serverSchema.parse(process.env);
-		const res = await runSudoScript(
+		const res = await getPlatform().runPrivilegedScript(
 			path.relative(getScriptRoot(), path.join(environment.RATOS_CONFIGURATION_PATH, 'scripts', 'beacon-update.sh')),
 		);
 		if (res.stderr) {

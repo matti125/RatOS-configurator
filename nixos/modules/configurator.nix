@@ -11,6 +11,7 @@
   lib,
   pkgs,
   mkConfigurator,
+  ratosVersion,
   ...
 }:
 
@@ -49,11 +50,18 @@ in
       MOONRAKER_DIR = "${config.services.moonraker.package}";
       LOG_FILE = "${dataDir}/logs/ratos-configurator.log";
       RATOS_DATA_DIR = "${dataDir}/ratos";
+      # Use the system's services instead of sudo scripts (src/server/platform).
+      RATOS_PLATFORM = "nixos";
+      # There are no git checkouts to ask for versions.
+      RATOS_VERSION = ratosVersion;
+      KLIPPER_VERSION = kalico.version;
     };
     path = with pkgs; [
       bash
       coreutils
       git # the wizard shows file changes with `git diff --no-index`
+      iw # finds the Wi-Fi interface
+      networkmanager # nmcli: Wi-Fi scan and saving a network
       python3 # scripts/initojson.py reads board definitions
       gnugrep
       gnused
@@ -85,6 +93,25 @@ in
       proxy_send_timeout 300;
     '';
   };
+
+  # What the configurator may ask of the system without sudo. Saving Wi-Fi
+  # networks is allowed by NetworkManager's rule for the `networkmanager`
+  # group and rebooting by Moonraker's rule for the same user; the host name
+  # is the one thing left.
+  security.polkit.extraConfig = ''
+    polkit.addRule(function(action, subject) {
+      if ((action.id == "org.freedesktop.hostname1.set-static-hostname" ||
+           action.id == "org.freedesktop.hostname1.set-hostname") &&
+          subject.user == "${user}") {
+        return polkit.Result.YES;
+      }
+    });
+  '';
+
+  # Read by the configurator as the version of the operating system image.
+  environment.etc."ratos-release".text = ''
+    RatOS ${ratosVersion} (NixOS ${config.system.nixos.release})
+  '';
 
   environment.systemPackages = [ configurator ];
 }

@@ -15,8 +15,7 @@
  */
 
 import { SemVer } from 'semver';
-import { promisify } from 'node:util';
-import { exec } from 'child_process';
+import { getRatOSVersion } from '@/server/helpers/version';
 import { getLogger } from '@/server/helpers/logger';
 
 let parsedVersion: null | SemVer = null;
@@ -25,9 +24,7 @@ let parsedVersion: null | SemVer = null;
 export async function getConfiguratorVersion(): Promise<SemVer> {
 	let v = '__not_set__';
 	try {
-		v = (await promisify(exec)('git describe --tags --always', {
-			cwd: process.env.RATOS_SCRIPT_DIR,
-		}).then(({ stdout }) => stdout.trim())) as GitVersion;
+		v = await getRatOSVersion(process.env.RATOS_SCRIPT_DIR);
 		parsedVersion = new SemVer(v);
 	} catch (e) {
 		// TODO: Figure out why this doesn't work in CI and fix it

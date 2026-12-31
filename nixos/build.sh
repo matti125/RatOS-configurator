@@ -57,6 +57,7 @@ docker run --rm -i \
   -v "$out":/out \
   -v "$key":/run/ratos/authorized_keys:ro \
   -e MACHINES="$machines" -e PACKAGE="${package:-}" \
+  -e RATOS_VERSION="$(git -C "$here/.." describe --tags --always --dirty 2>/dev/null || true)" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$nix_image" bash -s <<'CONTAINER'
 set -euo pipefail
@@ -74,6 +75,8 @@ cp /run/ratos/authorized_keys "$stage"/authorized_keys
 # extensions: configuration/ of this repository.
 cp -r /run/ratos/configuration "$stage"/ratos-configuration
 cp -r /run/ratos/configuration/klippy "$stage"/ratos-klippy
+# What `git describe` says in the repository. The system has no checkout to ask.
+[ -n "$RATOS_VERSION" ] && printf '%s\n' "$RATOS_VERSION" > "$stage"/ratos-version
 # The configurator app, src/ of this repository, without what a local
 # `pnpm install` or build leaves behind.
 mkdir "$stage"/ratos-configurator-src

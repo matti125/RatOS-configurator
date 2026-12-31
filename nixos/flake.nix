@@ -59,6 +59,14 @@
       ratosConfiguratorSrc =
         if builtins.pathExists ./ratos-configurator-src then ./ratos-configurator-src else ../src;
 
+      # The RatOS version shown by the configurator and in /etc/ratos-release:
+      # what `git describe` said when build.sh staged the sources.
+      ratosVersion =
+        if builtins.pathExists ./ratos-version then
+          nixpkgs.lib.fileContents ./ratos-version
+        else
+          "v${(nixpkgs.lib.importJSON (ratosConfiguratorSrc + "/package.json")).version}-unknown";
+
       mkKalico =
         pkgs:
         pkgs.callPackage ./pkgs/kalico (
@@ -98,6 +106,8 @@
               mkKalico
               mkConfigurator
               ratosConfigurationSrc
+              ratosConfiguratorSrc
+              ratosVersion
               ;
           };
           modules = [

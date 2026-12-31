@@ -1,22 +1,12 @@
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { getWirelessInterface } from '@/server/helpers/iw';
+import { getPlatform } from '@/server/platform';
 
 export const isConnectedToWifi = async () => {
 	if (process.env.NODE_ENV === 'development') {
 		return true;
 	}
 	const wirelessInterface = await getWirelessInterface();
-	try {
-		const res = await promisify(exec)(`sudo wpa_cli -i "${wirelessInterface}" status | grep 'ip_address'`);
-		if (res.stdout.indexOf('ip_address=192.168.50.1') > -1) {
-			return false;
-		} else {
-			return true;
-		}
-	} catch (e) {
-		return false;
-	}
+	return await getPlatform().isConnectedToWifi(wirelessInterface);
 };
 
 export const isHostingHotspot = async () => {

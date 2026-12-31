@@ -89,7 +89,7 @@ NetworkManager's connection store on boot. This import has not been tested.
 | `pkgs/kalico/default.nix` | the Kalico package |
 | `pkgs/kalico/ratos-extensions.nix` | which RatOS extensions go into Kalico |
 | `pkgs/pygam/default.nix` | pyGAM, needed by a RatOS extension |
-| `modules/pi5.nix`, `modules/pi4.nix` | board module, host name, `config.txt` settings |
+| `modules/pi5.nix`, `modules/pi4.nix` | board module, default host name, `config.txt` settings |
 | `build.sh` | containerised build |
 
 ## Approach for each board, and why
@@ -269,10 +269,25 @@ loader, no Wi-Fi, no Avahi), not on a board.
     build because the lock file needs it; it is not installed on the printer.
   - The package is the whole app directory with all of `node_modules`,
     development dependencies included.
-  - Does not work: the version shown (`git describe` in a directory that is
-    not a checkout), Wi-Fi and host name changes, compiling and flashing MCU
-    firmware, registering Klipper and Moonraker extensions. All of these go
-    through sudo scripts or a git checkout on the Raspberry Pi OS image.
+  - The configurator does not use `sudo` here. Everything that needs more
+    than its own user may do goes through a platform layer
+    (`src/server/platform`), chosen by `RATOS_PLATFORM=nixos` in the service's
+    environment; without that variable it runs the sudo scripts as on the
+    Raspberry Pi OS image. On NixOS: Wi-Fi scan and saving a network through
+    `nmcli` (user `pi` is in group `networkmanager`), the host name through
+    `hostnamectl` (a polkit rule in `modules/configurator.nix`), reboot
+    through `systemctl reboot` (Moonraker's polkit rule). Extensions are part
+    of the Kalico package, so registering them does nothing.
+  - The host name is state in `/etc/hostname`, not part of the system
+    definition, because the wizard lets the user change it.
+    `ratos.defaultHostName` is what a new image starts with.
+  - Versions come from the build: `build.sh` records `git describe` of the
+    repository, shown as the RatOS version and in `/etc/ratos-release`.
+  - RatOS's udev rules (`/dev/RatOS/<serial>`, the per-board names) are
+    installed with the script path pointing into the store.
+  - Does not work: compiling and flashing MCU firmware and updating Beacon
+    firmware from the configurator (it says so instead of trying), and the
+    `ratos` command line tool, which still calls `sudo`.
 
 ## Known gaps and risks
 
