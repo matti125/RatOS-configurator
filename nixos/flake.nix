@@ -49,6 +49,16 @@
       ratosKlippy =
         if builtins.pathExists ./ratos-klippy then ./ratos-klippy else ../configuration/klippy;
 
+      # RatOS's Klipper configuration, also outside nixos/: staged by build.sh
+      # as ./ratos-configuration.
+      ratosConfigurationSrc =
+        if builtins.pathExists ./ratos-configuration then ./ratos-configuration else ../configuration;
+
+      # The configurator app, src/ of this repository: staged by build.sh as
+      # ./ratos-configurator-src, without node_modules and build output.
+      ratosConfiguratorSrc =
+        if builtins.pathExists ./ratos-configurator-src then ./ratos-configurator-src else ../src;
+
       mkKalico =
         pkgs:
         pkgs.callPackage ./pkgs/kalico (
@@ -62,14 +72,39 @@
           }
         );
 
+      mkConfigurator =
+        pkgs:
+        pkgs.callPackage ./pkgs/ratos-configurator {
+          src = ratosConfiguratorSrc;
+          nodejs = pkgs.nodejs_22;
+          # pnpm 9, as on the Raspberry Pi OS image: pnpm 11 no longer reads the
+          # `pnpm.overrides` in src/package.json that the lock file was made
+          # with. nixpkgs marks pnpm 9 and 10 as insecure (end of life); it is
+          # used here to build only and is not installed on the printer.
+          pnpm = pkgs.pnpm_9.overrideAttrs (old: {
+            meta = old.meta // {
+              knownVulnerabilities = [ ];
+            };
+          });
+          pnpmDepsHash = nixpkgs.lib.fileContents ./pkgs/ratos-configurator/pnpm-deps.hash;
+        };
+
       mkMachine =
         boardModule:
         nixos-raspberrypi.lib.nixosSystem {
-          specialArgs = { inherit nixos-raspberrypi mkKalico; };
+          specialArgs = {
+            inherit
+              nixos-raspberrypi
+              mkKalico
+              mkConfigurator
+              ratosConfigurationSrc
+              ;
+          };
           modules = [
             nixos-raspberrypi.nixosModules.sd-image
             ./modules/common.nix
             ./modules/printer.nix
+            ./modules/configurator.nix
             boardModule
           ];
         };
@@ -82,6 +117,7 @@
 
       # nix build .#packages.aarch64-linux.kalico
       packages.aarch64-linux.kalico = mkKalico nixpkgs.legacyPackages.aarch64-linux;
+      packages.aarch64-linux.ratos-configurator = mkConfigurator nixpkgs.legacyPackages.aarch64-linux;
 
       # nix build .#images.pi5
       images = builtins.mapAttrs (_: machine: machine.config.system.build.sdImage) self.nixosConfigurations;

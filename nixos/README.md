@@ -4,8 +4,11 @@ A minimal, reproducible NixOS image for Raspberry Pi 5 and Raspberry Pi 4, to
 find out whether NixOS is workable on this hardware before any RatOS packaging
 is done. One flake, two machines (`pi5`, `pi4`), one shared module.
 
-Status: both images build and pass inspection; the Pi 4 image boots to a healthy
-system under QEMU. **Neither image has been booted on real hardware yet.**
+Status: the Pi 5 image of the spike (Kalico, Moonraker, Mainsail, placeholder
+config) boots from a USB drive on a real Pi 5; the Pi 4 image booted under
+QEMU only. The RatOS configuration, the Linux host MCU and the configurator
+(section "RatOS on top") were run as a container system built from the Pi 4
+configuration, **not yet on a board**.
 
 ## Build
 
@@ -13,6 +16,7 @@ system under QEMU. **Neither image has been booted on real hardware yet.**
 nixos/build.sh          # both images
 nixos/build.sh pi5      # one image
 nixos/build.sh check    # evaluate both machines, build nothing
+nixos/build.sh package ratos-configurator   # one package: kalico, ratos-configurator
 ```
 
 Requirements: Docker running an aarch64 Linux (Colima on an Apple Silicon Mac).
@@ -66,8 +70,9 @@ NetworkManager's connection store on boot. This import has not been tested.
 - `ssh pi@ratos-nix-pi5.local` / `ssh pi@ratos-nix-pi4.local` (mDNS via Avahi)
 - Mainsail at `http://<hostname>.local/`; Moonraker listens on localhost only,
   behind nginx
-- Kalico runs with a placeholder `printer.cfg` and reports
-  `mcu 'mcu': Unable to connect`, which is expected without an MCU
+- Kalico starts with RatOS's initial setup configuration on the Linux host
+  MCU and is `ready`; the configurator is at `http://<hostname>.local/configure`
+- printer data is in `/home/pi/printer_data`, as on the Raspberry Pi OS image
 - the root partition grows to fill the disk on first boot
 
 ## Layout
@@ -76,7 +81,11 @@ NetworkManager's connection store on boot. This import has not been tested.
 | --- | --- |
 | `flake.nix` | inputs, the two machines, `images.pi5` / `images.pi4` |
 | `modules/common.nix` | image layout, bootloader choice, user, SSH, NetworkManager, mDNS |
-| `modules/printer.nix` | Kalico (through the nixpkgs Klipper service), Moonraker, Mainsail |
+| `modules/printer.nix` | Kalico (through the nixpkgs Klipper service), host MCU, RatOS configuration, Moonraker, Mainsail |
+| `modules/configurator.nix` | the configurator service and its nginx route |
+| `pkgs/klipper-mcu/default.nix` | Klipper's MCU code as a Linux process |
+| `pkgs/ratos-configuration/default.nix` | `configuration/` of this repository as a store path |
+| `pkgs/ratos-configurator/default.nix` | the configurator app (`src/`), built with pnpm |
 | `pkgs/kalico/default.nix` | the Kalico package |
 | `pkgs/kalico/ratos-extensions.nix` | which RatOS extensions go into Kalico |
 | `pkgs/pygam/default.nix` | pyGAM, needed by a RatOS extension |
@@ -193,15 +202,21 @@ Kalico instead, from `pkgs/kalico/default.nix`, set as
 - **pyGAM.** `beacon_adaptive_heat_soak` needs `pygam`, which nixpkgs does not
   have; it is packaged in `pkgs/pygam`. pyGAM 0.12.0 declares scipy < 1.17 and
   nixpkgs has 1.17.1, so that limit is lifted. Fitting RatOS's heat soak model
-  with this combination works; results were not compared against the
-  Raspberry Pi OS image's scipy.
+  with this combination works. Compared on 2026-12-31 against the Raspberry
+  Pi OS versions (Python 3.11.2, numpy 2.2.2, scipy 1.16.3): scipy 1.16.3 and
+  1.17.1 give bit-identical fits with everything else equal, and the whole
+  NixOS environment differs from the Raspberry Pi OS one by at most
+  1.2e-11 nm/s in the soak threshold over every case the soak command can
+  request, from numpy and BLAS. No soak decision changes. The reference ran
+  in a container, not on a Pi running Raspberry Pi OS.
 
 Not done for Kalico:
 
 - **MCU firmware.** `services.klipper.firmwares` and `klipper-genconf` pass
   this package to nixpkgs' `klipper-firmware`, which builds from its `src`.
   That path was not built or tried.
-- **Linux host MCU** (`klipper_mcu`) is not built.
+- **Linux host MCU**: built and running, see "RatOS on top". Not tried with
+  real GPIO, SPI or I2C devices.
 - **`hub-ctrl`.** Kalico compiles this helper at run time with `gcc` when a
   config asks it to power-cycle a USB hub. That will fail on this image.
 - **Cross compilation** is not handled; the package builds natively for
@@ -217,6 +232,47 @@ Not done for Kalico:
   modules, `z_offset_probe`, `linear_movement_vibrations` and
   `ratos_dual_carriage_extras` were only imported, not configured: they need
   hardware sections.
+
+## RatOS on top
+
+What turns the image from "Kalico with a placeholder" into a RatOS system.
+Verified in a container system built from the Pi 4 configuration (no boot
+loader, no Wi-Fi, no Avahi), not on a board.
+
+- **Layout.** Printer data is in `/home/pi/printer_data` (`config`, `logs`,
+  `gcodes`, `comms`, `ratos`) and Kalico, Moonraker and the configurator run
+  as `pi`, as on the Raspberry Pi OS image. RatOS's configuration, scripts
+  and documentation name these paths, so nothing in `configuration/` is
+  patched.
+- **RatOS configuration.** `configuration/` is a package, linked at
+  `printer_data/config/RatOS`. It is read-only and changes with the system.
+  Script shebangs are rewritten, because NixOS has no `/bin/bash`.
+  `/home/pi/.ratos.env.system` tells the scripts where Kalico is. The scripts
+  themselves were not run (shaper graphs and so on).
+- **First start.** `printer.cfg` is created once as
+  `[include RatOS/printers/initial-setup.cfg]`; after that it is the user's.
+- **Linux host MCU.** `klipper_mcu` is built from the Kalico source and runs
+  as root before Kalico, on `/tmp/klipper_host_mcu`. Kalico reaches `ready`
+  with the initial configuration. Its version string contains the build
+  time, so the package is not reproducible.
+- **Moonraker.** RatOS's settings without the `update_manager` sections;
+  nginx no longer cuts API requests after 60 s.
+- **Configurator.** Built with pnpm 9 and Node.js 22 (the Raspberry Pi OS
+  image uses Node.js 18) from `src/`; `pkgs/ratos-configurator/pnpm-deps.hash`
+  must be updated when `src/pnpm-lock.yaml` changes (a build with the wrong
+  value prints the right one). Served at `/configure`. Saving a configuration
+  through its API wrote `RatOS.cfg`, `printer.cfg` and `ratos-printer.json`
+  and restarted Kalico. The wizard was not clicked through in a browser.
+  - The build downloads a font (`next/font/google`), so it needs the network
+    and works only because the build container runs without the Nix sandbox.
+  - nixpkgs marks pnpm 9 as insecure (end of life). It is allowed for this
+    build because the lock file needs it; it is not installed on the printer.
+  - The package is the whole app directory with all of `node_modules`,
+    development dependencies included.
+  - Does not work: the version shown (`git describe` in a directory that is
+    not a checkout), Wi-Fi and host name changes, compiling and flashing MCU
+    firmware, registering Klipper and Moonraker extensions. All of these go
+    through sudo scripts or a git checkout on the Raspberry Pi OS image.
 
 ## Known gaps and risks
 
@@ -266,7 +322,7 @@ Not done for Kalico:
   reviewed.
 - **GPIO.** Groups `gpio`, `i2c`, `spi` and the Raspberry Pi udev rules are
   present and `pi` is a member. Klipper's Linux host MCU process
-  (`klipper_mcu`) is not built or started.
+  (`klipper_mcu`) runs as root.
 - **Image size.** 5.4 GiB. `linux-firmware` alone is 840 MiB because all
   redistributable firmware is enabled; restricting it to the Raspberry Pi
   wireless firmware is the obvious first cut.
@@ -277,8 +333,7 @@ Not done for Kalico:
   of the exercise, and also the main thing the configurator's update path
   (Moonraker pulling a deployment branch, scripts editing system files) will
   have to be redesigned around. Moonraker's update manager is not configured.
-- **Not present at all:** the RatOS configurator, its hooks and CLI, the RatOS
-  Klipper configuration (macros, board and printer definitions),
+- **Not present at all:** the `ratos` CLI and update hooks, the camera stack,
   KlipperScreen, timelapse, log rotation as RatOS sets it up, swap.
 - **Test-rig settings** that must be revisited before anything is released:
   passwordless `sudo`, serial console enabled.

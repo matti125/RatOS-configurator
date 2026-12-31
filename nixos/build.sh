@@ -5,6 +5,8 @@
 #
 #   nixos/build.sh [pi5|pi4|all]        build images into nixos/out/   (default: all)
 #   nixos/build.sh check                evaluate both machines, build nothing
+#   nixos/build.sh package NAME         build one package of the flake (kalico,
+#                                       ratos-configurator) and print its store path
 #
 # Environment:
 #   SSH_PUBKEY_FILE  public key(s) allowed to log in as `pi`
@@ -25,7 +27,8 @@ case "$target" in
   all) machines="pi5 pi4" ;;
   pi5 | pi4) machines="$target" ;;
   check) machines="" ;;
-  *) echo "usage: $0 [pi5|pi4|all|check]" >&2; exit 2 ;;
+  package) machines=""; package="${2:?package name}" ;;
+  *) echo "usage: $0 [pi5|pi4|all|check|package NAME]" >&2; exit 2 ;;
 esac
 
 if [ ! -f "$key" ]; then
@@ -49,10 +52,11 @@ mkdir -p "$out"
 docker run --rm -i \
   -v "$nix_volume":/nix \
   -v "$here":/src \
-  -v "$here/../configuration/klippy":/run/ratos/klippy:ro \
+  -v "$here/../configuration":/run/ratos/configuration:ro \
+  -v "$here/../src":/run/ratos/configurator-src:ro \
   -v "$out":/out \
   -v "$key":/run/ratos/authorized_keys:ro \
-  -e MACHINES="$machines" \
+  -e MACHINES="$machines" -e PACKAGE="${package:-}" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$nix_image" bash -s <<'CONTAINER'
 set -euo pipefail
@@ -66,8 +70,21 @@ mkdir -p "$stage"
 cp -r /src/flake.nix /src/modules /src/pkgs "$stage"/
 [ -f /src/flake.lock ] && cp /src/flake.lock "$stage"/
 cp /run/ratos/authorized_keys "$stage"/authorized_keys
-# RatOS's Klipper extensions, from configuration/klippy of this repository.
-cp -r /run/ratos/klippy "$stage"/ratos-klippy
+# RatOS's Klipper configuration and, from its klippy/ directory, the Klipper
+# extensions: configuration/ of this repository.
+cp -r /run/ratos/configuration "$stage"/ratos-configuration
+cp -r /run/ratos/configuration/klippy "$stage"/ratos-klippy
+# The configurator app, src/ of this repository, without what a local
+# `pnpm install` or build leaves behind.
+mkdir "$stage"/ratos-configurator-src
+shopt -s dotglob
+for f in /run/ratos/configurator-src/*; do
+  case "$(basename "$f")" in
+    node_modules | build | .next | coverage | .env.local) ;;
+    *) cp -r "$f" "$stage"/ratos-configurator-src/ ;;
+  esac
+done
+shopt -u dotglob
 
 save_lock() {
   # A first build writes flake.lock; keep it so later builds are identical.
@@ -77,6 +94,12 @@ save_lock() {
     echo "flake.lock updated"
   fi
 }
+
+if [ -n "$PACKAGE" ]; then
+  echo "== building package $PACKAGE"
+  nix build -L "path:$stage#packages.aarch64-linux.$PACKAGE" --no-link --print-out-paths
+  exit 0
+fi
 
 for m in pi5 pi4; do
   echo "== evaluating $m"
