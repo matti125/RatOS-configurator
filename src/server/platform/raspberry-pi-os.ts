@@ -1,4 +1,5 @@
 import { exec } from 'child_process';
+import { glob } from 'glob';
 import path from 'path';
 import { promisify } from 'util';
 import { getScriptRoot } from '@/server/helpers/file-operations';
@@ -41,5 +42,7 @@ export const raspberryPiOs: Platform = {
 	},
 	runPrivilegedScript: async (script, ...args) => await runSudoScript(script, ...args),
 	prebuiltFirmwareDir: () => null,
+	collectSystemLogs: async () => await glob(['/var/log/kern.+(log|log.1)']),
+	systemUpdate: null,
 	linksExtensionsAtRuntime: true,
 };

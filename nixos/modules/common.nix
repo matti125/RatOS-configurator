@@ -3,6 +3,7 @@
   config,
   lib,
   pkgs,
+  ratosVersion,
   ...
 }:
 
@@ -10,6 +11,10 @@ let
   # Public key(s) for user `pi`. The file is not tracked: build.sh copies it
   # next to flake.nix in a staging copy of this directory, from a path outside
   # the repository.
+  ratosUpdate = pkgs.callPackage ../pkgs/ratos-update {
+    inherit (config.ratos) machine;
+    cache = config.ratos.binaryCache.url;
+  };
   keyFile = ../authorized_keys;
   haveKeys = builtins.pathExists keyFile;
 in
@@ -19,8 +24,36 @@ in
     description = "The host name a newly written image starts with.";
   };
 
+  options.ratos.machine = lib.mkOption {
+    type = lib.types.str;
+    description = "Which of the systems in the binary cache this one is (pi5, pi4).";
+  };
+
+  options.ratos.binaryCache = {
+    url = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://cache.example.org";
+      description = ''
+        Where printers fetch prebuilt RatOS systems from. Made with
+        `nixos/build.sh cache` and served as static files. Null until there
+        is one.
+      '';
+    };
+    publicKey = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "ratos-1:AAAA...=";
+      description = "The public half of the key the cache is signed with.";
+    };
+  };
+
   config = {
     assertions = [
+      {
+        assertion = (config.ratos.binaryCache.url == null) == (config.ratos.binaryCache.publicKey == null);
+        message = "ratos.binaryCache needs both url and publicKey, or neither.";
+      }
       {
         assertion = haveKeys;
         message = ''
@@ -159,6 +192,10 @@ in
       };
     };
 
+    # RatOS expects the performance governor (it warns at every start
+    # otherwise); the Raspberry Pi OS image sets it too.
+    powerManagement.cpuFreqGovernor = "performance";
+
     # ---- Housekeeping ------------------------------------------------------
     time.timeZone = lib.mkDefault "UTC";
     services.timesyncd.enable = true;
@@ -166,9 +203,37 @@ in
       "nix-command"
       "flakes"
     ];
+    # Where a printer fetches store paths from instead of building them:
+    # RatOS's own cache once there is one, next to nixos-raspberrypi's cache
+    # for the kernel, which that project's modules already add. A path is only
+    # accepted with a signature from one of the trusted keys.
+    nix.settings.substituters = lib.optional (config.ratos.binaryCache.url != null) config.ratos.binaryCache.url;
+    nix.settings.trusted-public-keys = lib.optional (
+      config.ratos.binaryCache.publicKey != null
+    ) config.ratos.binaryCache.publicKey;
+
+    # ---- Updates -----------------------------------------------------------
+    # `ratos-update` fetches the system the cache offers for this board and
+    # makes it the next one to boot; `ratos-update rollback` goes back. The
+    # units let the configurator's user start either without sudo (it may
+    # start units through Moonraker's polkit rule).
+    # The configurator reads the status itself and starts the units below.
+    systemd.services.ratos-configurator.path = [ ratosUpdate ];
+    systemd.services."ratos-update@" = {
+      description = "RatOS system update (%i)";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${ratosUpdate}/bin/ratos-update %i";
+      };
+    };
+    # What `ratos-update` shows as the version of a system.
+    system.systemBuilderCommands = ''
+      echo ${lib.escapeShellArg ratosVersion} > $out/ratos-version
+    '';
     documentation.nixos.enable = false;
 
     environment.systemPackages = with pkgs; [
+      ratosUpdate
       git
       htop
       usbutils

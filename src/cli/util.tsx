@@ -1,3 +1,4 @@
+import { getPlatform } from '@/server/platform';
 import { $, chalk, echo, path, ProcessPromise, Shell } from 'zx';
 import { Container } from '@/cli/components/container';
 import { APIResult, Status } from '@/cli/components/status';
@@ -134,6 +135,14 @@ export function formatCmd(cmd?: string): string {
 }
 
 export const ensureSudo = async () => {
+	if (getPlatform().name === 'nixos') {
+		// These commands repair or switch parts of a system whose software can be changed in place.
+		renderError(
+			'This command is not available on this system: its software is one read-only whole. ' +
+				'Use `ratos-update` to update it and `ratos-update rollback` to go back.',
+		);
+		process.exit(1);
+	}
 	render(
 		<Container>
 			<Text>Checking for sudo permissions. If you're prompted for a password, please enter it.</Text>

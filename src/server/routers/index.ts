@@ -1,4 +1,5 @@
 // src/server/router/index.ts
+import { TRPCError } from '@trpc/server';
 import { getKlipperVersion, getRatOSVersion } from '@/server/helpers/version';
 import { getPlatform } from '@/server/platform';
 import { statSync } from 'fs';
@@ -19,6 +20,28 @@ import { PinoLogEvent } from '@/zods/util';
 import { analysisRouter } from '@/server/routers/analysis';
 import { updateLogsRouter } from '@/server/routers/update-logs';
 import { getDebugZipFiles } from '@/pages/api/debug-zip';
+
+const requireSystemUpdate = () => {
+	const systemUpdate = getPlatform().systemUpdate;
+	if (systemUpdate == null) {
+		throw new TRPCError({
+			code: 'PRECONDITION_FAILED',
+			message: "This system's software is updated part by part through Moonraker's update manager.",
+		});
+	}
+	return {
+		apply: async () => await systemUpdate.apply().catch(asServerError),
+		rollback: async () => await systemUpdate.rollback().catch(asServerError),
+	};
+};
+
+const asServerError = (e: unknown): never => {
+	throw new TRPCError({
+		code: 'INTERNAL_SERVER_ERROR',
+		message: e instanceof Error ? e.message : String(e),
+		cause: e,
+	});
+};
 
 export const appRouter = router({
 	clientLog: publicProcedure
@@ -88,6 +111,20 @@ export const appRouter = router({
 			result: 'success',
 		};
 	}),
+	// Updating the system as a whole, on platforms that do that (see server/platform).
+	systemUpdateStatus: publicProcedure.query(async () => {
+		const systemUpdate = getPlatform().systemUpdate;
+		if (systemUpdate == null) {
+			return { supported: false as const };
+		}
+		return {
+			supported: true as const,
+			status: await systemUpdate.status(),
+			updateAvailable: await systemUpdate.isUpdateAvailable(),
+		};
+	}),
+	systemUpdateApply: publicProcedure.mutation(async () => (await requireSystemUpdate().apply()).stdout),
+	systemUpdateRollback: publicProcedure.mutation(async () => (await requireSystemUpdate().rollback()).stdout),
 	debugFileList: publicProcedure.query(async () => {
 		return await getDebugZipFiles();
 	}),

@@ -47,6 +47,9 @@ stdenv.mkDerivation (finalAttrs: {
   buildPhase = ''
     runHook preBuild
     pnpm run build
+    # The `ratos` command line tool, bundled into bin/ratos.mjs. Klipper
+    # runs `ratos postprocess` on every print file.
+    pnpm run build:cli
     runHook postBuild
   '';
 
@@ -65,6 +68,17 @@ stdenv.mkDerivation (finalAttrs: {
     exec ${lib.getExe nodejs} $app/node_modules/next/dist/bin/next start "\$@"
     EOF
     chmod +x $out/bin/ratos-configurator
+
+    # The environment comes from whoever calls this (the NixOS module wraps
+    # it); bin/ratos of the source tree goes through npm and expects an .env
+    # file next to the app.
+    cat > $out/bin/ratos-cli <<EOF
+    #!${stdenv.shell}
+    export RATOS_BIN_CWD="\''${RATOS_BIN_CWD:-\$PWD}"
+    cd $app
+    exec ${lib.getExe nodejs} $app/bin/ratos.mjs "\$@"
+    EOF
+    chmod +x $out/bin/ratos-cli
 
     runHook postInstall
   '';

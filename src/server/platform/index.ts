@@ -12,6 +12,17 @@ export type WifiNetworkInput = {
 
 export type ScriptResult = { stdout: string; stderr: string };
 
+export interface SystemUpdate {
+	/** What runs now, what boots next and what is on offer, as text for the user. */
+	status(): Promise<string>;
+	/** Whether another system than the one that boots next is on offer. */
+	isUpdateAvailable(): Promise<boolean>;
+	/** Fetches the offered system and makes it the one that boots next. Takes effect on reboot. */
+	apply(): Promise<ScriptResult>;
+	/** Makes the previous system the one that boots next. Takes effect on reboot. */
+	rollback(): Promise<ScriptResult>;
+}
+
 /**
  * What the configurator asks of the operating system it runs on, for everything that needs more than
  * the configurator's own user may do.
@@ -40,6 +51,16 @@ export interface Platform {
 	 * the printer. Null where the configurator compiles it in the Klipper checkout.
 	 */
 	prebuiltFirmwareDir(): string | null;
+	/**
+	 * Kernel and system logs for the debug archive, as files to include. Where the system keeps them in
+	 * a journal instead of files, this writes them out first.
+	 */
+	collectSystemLogs(): Promise<string[]>;
+	/**
+	 * Updating the system as a whole, where the platform does that itself. Null where the parts are
+	 * updated one by one through Moonraker's update manager.
+	 */
+	systemUpdate: SystemUpdate | null;
 	/**
 	 * Whether Klipper and Moonraker extensions are installed by linking them into the Klipper and
 	 * Moonraker checkouts at run time. False where they are part of the installed software.

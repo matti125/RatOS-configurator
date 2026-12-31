@@ -6,6 +6,7 @@
     raspberry-pi-5.base # vendor kernel (linux_rpi5), firmware, config.txt, udev rules
   ];
 
+  ratos.machine = "pi5";
   ratos.defaultHostName = "ratos-nix-pi5";
 
   hardware.raspberry-pi.config.all = {

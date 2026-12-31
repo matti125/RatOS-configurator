@@ -9,11 +9,17 @@
 #                                       ratos-configurator, mcu-firmware, ratos-flash) and print its store path
 #   nixos/build.sh system pi5|pi4       build the system without the image and print its
 #                                       store path, for updating a running printer
+#   nixos/build.sh release              build both images and compress them into
+#                                       nixos/out/release/ with checksums (needs zstd)
+#   nixos/build.sh cache [pi5|pi4]      put the systems' store paths into nixos/out/cache/
+#                                       as a signed binary cache (static files to upload)
 #
 # Environment:
 #   SSH_PUBKEY_FILE  public key(s) allowed to log in as `pi`
 #                    (default: ~/.ssh/id_ed25519.pub). Read at build time and
 #                    never copied into the repository.
+#   NIX_CACHE_KEY_FILE  for `cache`: the secret key the cache is signed with. Mounted
+#                    read-only into the build container, never copied.
 #   NIX_IMAGE        container image with Nix   (default: nixos/nix:2.36.1)
 #   NIX_VOLUME       Docker volume holding /nix (default: ratos-nixos-store)
 set -euo pipefail
@@ -31,7 +37,14 @@ case "$target" in
   check) machines="" ;;
   package) machines=""; package="${2:?package name}" ;;
   system) machines=""; system="${2:?machine name}" ;;
-  *) echo "usage: $0 [pi5|pi4|all|check|package NAME|system MACHINE]" >&2; exit 2 ;;
+  release) machines="pi5 pi4"; release=1 ;;
+  cache)
+    machines=""
+    cache="${2:-pi5 pi4}"
+    cache_key="${NIX_CACHE_KEY_FILE:?set NIX_CACHE_KEY_FILE to the secret key file the cache is signed with (make one with: nix key generate-secret --key-name NAME)}"
+    [ -f "$cache_key" ] || { echo "No key file at $cache_key" >&2; exit 1; }
+    ;;
+  *) echo "usage: $0 [pi5|pi4|all|release|check|package NAME|system MACHINE|cache [MACHINES]]" >&2; exit 2 ;;
 esac
 
 if [ ! -f "$key" ]; then
@@ -59,6 +72,8 @@ docker run --rm -i \
   -v "$here/../src":/run/ratos/configurator-src:ro \
   -v "$out":/out \
   -v "$key":/run/ratos/authorized_keys:ro \
+  ${cache_key:+-v "$cache_key":/run/ratos/cache-key:ro} \
+  -e CACHE="${cache:-}" \
   -e MACHINES="$machines" -e PACKAGE="${package:-}" -e SYSTEM="${system:-}" \
   -e RATOS_VERSION="$(git -C "$here/.." describe --tags --always --dirty 2>/dev/null || true)" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
@@ -72,6 +87,7 @@ max-jobs = auto"
 stage=/tmp/flake
 mkdir -p "$stage"
 cp -r /src/flake.nix /src/modules /src/pkgs "$stage"/
+[ -f /src/binary-cache.json ] && cp /src/binary-cache.json "$stage"/
 [ -f /src/flake.lock ] && cp /src/flake.lock "$stage"/
 cp /run/ratos/authorized_keys "$stage"/authorized_keys
 # RatOS's Klipper configuration and, from its klippy/ directory, the Klipper
@@ -116,6 +132,24 @@ if [ -n "$SYSTEM" ]; then
   exit 0
 fi
 
+if [ -n "$CACHE" ]; then
+  # A binary cache as static files: every store path of the systems, signed.
+  # A printer that trusts the key's public half downloads these instead of
+  # building. The key is read where it is mounted and goes nowhere else.
+  mkdir -p /out/cache
+  for m in $CACHE; do
+    echo "== building system $m"
+    path=$(nix build "path:$stage#nixosConfigurations.$m.config.system.build.toplevel" --no-link --print-out-paths)
+    echo "== copying $path to the cache"
+    nix copy --to "file:///out/cache?compression=zstd&secret-key=/run/ratos/cache-key" "$path"
+    # What `ratos-update` on a printer reads to learn the current system.
+    echo "$path" > "/out/cache/system-$m"
+  done
+  chown -R "$HOST_UID:$HOST_GID" /out/cache 2>/dev/null || true
+  echo "public key: $(nix key convert-secret-to-public < /run/ratos/cache-key)"
+  exit 0
+fi
+
 for m in pi5 pi4; do
   echo "== evaluating $m"
   nix eval --raw "path:$stage#nixosConfigurations.$m.config.system.build.toplevel.drvPath"
@@ -149,7 +183,19 @@ for m in $MACHINES; do
 done
 CONTAINER
 
-if [ -n "$machines" ]; then
+if [ -n "${release:-}" ]; then
+  # What gets published: each image compressed, named after the RatOS version,
+  # with its checksum next to it.
+  version=$(git -C "$here/.." describe --tags --always --dirty 2>/dev/null | tr '/' '-')
+  mkdir -p "$out/release"
+  for m in $machines; do
+    name="ratos-nixos-$m-$version.img.zst"
+    echo "== compressing $name"
+    zstd -q -T0 -12 -f "$out/ratos-nixos-$m.img" -o "$out/release/$name"
+    (cd "$out/release" && shasum -a 256 "$name" > "$name.sha256")
+  done
+  ls -lh "$out/release"
+elif [ -n "$machines" ]; then
   echo
   ls -lh "$out"/*.img
 fi

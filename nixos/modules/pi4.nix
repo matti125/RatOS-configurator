@@ -6,6 +6,7 @@
     raspberry-pi-4.base # vendor kernel (linux_rpi4), firmware, config.txt, udev rules
   ];
 
+  ratos.machine = "pi4";
   ratos.defaultHostName = "ratos-nix-pi4";
 
   hardware.raspberry-pi.config.all = {

@@ -35,6 +35,13 @@ export function loadEnvironment(filePath?: string) {
 	}
 
 	if (!existsSync(envFilePath)) {
+		// A system that sets the environment itself (a service's or a wrapper's environment instead of
+		// an .env file next to the app) has nothing to load.
+		const provided = serverSchema.safeParse(process.env);
+		if (provided.success) {
+			alreadyLoaded = true;
+			return provided.data;
+		}
 		throw new Error(`Environment file ${path.resolve(envFilePath)} not found`);
 	}
 

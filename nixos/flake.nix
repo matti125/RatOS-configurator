@@ -127,6 +127,7 @@
         boardModule:
         nixos-raspberrypi.lib.nixosSystem {
           specialArgs = {
+            beaconSrc = beacon;
             inherit
               nixos-raspberrypi
               mkKalico
@@ -139,6 +140,11 @@
               ;
           };
           modules = [
+            # nixos/binary-cache.json: { "url": ..., "publicKey": ... } of the
+            # cache printers fetch updates from. Absent until there is one.
+            (nixpkgs.lib.optionalAttrs (builtins.pathExists ./binary-cache.json) {
+              ratos.binaryCache = nixpkgs.lib.importJSON ./binary-cache.json;
+            })
             nixos-raspberrypi.nixosModules.sd-image
             ./modules/common.nix
             ./modules/printer.nix

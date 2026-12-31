@@ -1,5 +1,7 @@
 import { execFile } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
+import { mkdtemp, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type { Network } from '@/server/helpers/iw';
@@ -42,11 +44,11 @@ export const flashRequest = (script: string, args: string[]): string | null => {
 };
 
 /**
- * Starts the system's flashing service for a request and returns what it printed. The service runs
- * as root; the configurator's user is allowed to start it and to read its log.
+ * Starts one of the system's root services and returns what it printed. This is what takes the place
+ * of sudo: the services are part of the system, and the configurator's user is allowed to start them
+ * and to read their log.
  */
-const runFlashUnit = async (request: string): Promise<ScriptResult> => {
-	const unit = (await run('systemd-escape', ['--template=ratos-flash@.service', request])).stdout.trim();
+const runUnit = async (unit: string, what: string): Promise<ScriptResult> => {
 	const since = `@${Math.floor(Date.now() / 1000)}`;
 	let failed = false;
 	try {
@@ -60,7 +62,7 @@ const runFlashUnit = async (request: string): Promise<ScriptResult> => {
 	if (failed) {
 		// The log has been read; don't leave the unit behind as a failed part of the system.
 		await run('systemctl', ['reset-failed', unit]).catch(() => undefined);
-		throw new Error('An error occured while attempting to flash: \n' + log);
+		throw new Error(`An error occured while attempting to ${what}: \n` + log);
 	}
 	return { stdout: log, stderr: '' };
 };
@@ -215,12 +217,49 @@ export const nixos: Platform = {
 		await run('systemctl', ['reboot']);
 	},
 	runPrivilegedScript: async (script, ...args) => {
+		if (path.basename(script) === 'beacon-update.sh') {
+			return await runUnit('ratos-beacon-update.service', 'update the Beacon firmware');
+		}
 		const request = flashRequest(script, args);
 		if (request == null) {
 			throw new PlatformUnsupportedError(`Running ${path.basename(script)} from the configurator`, 'nixos');
 		}
-		return await runFlashUnit(request);
+		const unit = (await run('systemd-escape', ['--template=ratos-flash@.service', request])).stdout.trim();
+		return await runUnit(unit, 'flash');
 	},
 	prebuiltFirmwareDir: () => process.env.RATOS_FIRMWARE_DIR ?? null,
+	collectSystemLogs: async () => {
+		// There are no log files: the kernel's and the services' messages are in the journal, which the
+		// configurator's user may read.
+		const logs: [string, string[]][] = [
+			['kern.log', ['--dmesg', '--boot']],
+			['system-warnings.log', ['--boot', '--priority', 'warning']],
+		];
+		const dir = await mkdtemp(path.join(tmpdir(), 'ratos-system-logs-'));
+		const files: string[] = [];
+		for (const [name, args] of logs) {
+			try {
+				const { stdout } = await promisify(execFile)('journalctl', ['--no-pager', '--output', 'short-iso', ...args], {
+					maxBuffer: 64 * 1024 * 1024,
+				});
+				const file = path.join(dir, name);
+				await writeFile(file, stdout);
+				files.push(file);
+			} catch (e) {
+				// A missing log shouldn't stop the debug archive.
+			}
+		}
+		return files;
+	},
+	systemUpdate: {
+		status: async () => (await run('ratos-update', ['status'])).stdout,
+		isUpdateAvailable: async () =>
+			await run('ratos-update', ['check']).then(
+				() => true,
+				() => false,
+			),
+		apply: async () => await runUnit('ratos-update@apply.service', 'update the system'),
+		rollback: async () => await runUnit('ratos-update@rollback.service', 'go back to the previous system'),
+	},
 	linksExtensionsAtRuntime: false,
 };

@@ -13,6 +13,7 @@
   mkConfigurator,
   mkMcuFirmware,
   mkFlash,
+  beaconSrc,
   ratosVersion,
   ...
 }:
@@ -26,6 +27,48 @@ let
 
   configurator = mkConfigurator pkgs;
   mcuFirmware = mkMcuFirmware pkgs;
+
+  # The values the Raspberry Pi OS image has in the app's .env, pointing at
+  # where things are on this system. For the service and for `ratos`.
+  appEnvironment = {
+    NODE_ENV = "production";
+    NEXT_TELEMETRY_DISABLED = "1";
+    HOSTNAME = "127.0.0.1";
+    PORT = toString port;
+    HOME = config.users.users.${user}.home;
+    USER = user;
+    RATOS_CONFIGURATION_PATH = "${config.services.klipper.configDir}/RatOS";
+    RATOS_SCRIPT_DIR = "${app}/scripts";
+    KLIPPER_CONFIG_PATH = config.services.klipper.configDir;
+    KLIPPER_DIR = "${kalico}/lib/kalico";
+    KLIPPER_ENV = "${kalico.pythonEnv}";
+    MOONRAKER_DIR = "${config.services.moonraker.package}";
+    LOG_FILE = "${dataDir}/logs/ratos-configurator.log";
+    RATOS_DATA_DIR = "${dataDir}/ratos";
+    # Use the system's services instead of sudo scripts (src/server/platform).
+    RATOS_PLATFORM = "nixos";
+    # MCU firmware is built with the system instead of on the printer.
+    RATOS_FIRMWARE_DIR = "${mcuFirmware}";
+    # There are no git checkouts to ask for versions.
+    RATOS_VERSION = ratosVersion;
+    KLIPPER_VERSION = kalico.version;
+  };
+
+  # The `ratos` command line tool with the service's environment. Klipper
+  # runs `ratos postprocess` on every print file.
+  ratosCli = pkgs.writeShellScriptBin "ratos" ''
+    ${lib.concatStrings (
+      lib.mapAttrsToList (name: value: "export ${name}=${lib.escapeShellArg value}\n") (
+        removeAttrs appEnvironment [
+          "HOME"
+          "USER"
+          "HOSTNAME"
+          "PORT"
+        ]
+      )
+    )}
+    exec ${configurator}/bin/ratos-cli "$@"
+  '';
   flash = mkFlash pkgs;
   app = "${configurator}/lib/ratos-configurator";
 in
@@ -37,31 +80,7 @@ in
       "network.target"
       "moonraker.service"
     ];
-    # The values the Raspberry Pi OS image has in the app's .env, pointing at
-    # where things are on this system.
-    environment = {
-      NODE_ENV = "production";
-      NEXT_TELEMETRY_DISABLED = "1";
-      HOSTNAME = "127.0.0.1";
-      PORT = toString port;
-      HOME = config.users.users.${user}.home;
-      USER = user;
-      RATOS_CONFIGURATION_PATH = "${config.services.klipper.configDir}/RatOS";
-      RATOS_SCRIPT_DIR = "${app}/scripts";
-      KLIPPER_CONFIG_PATH = config.services.klipper.configDir;
-      KLIPPER_DIR = "${kalico}/lib/kalico";
-      KLIPPER_ENV = "${kalico.pythonEnv}";
-      MOONRAKER_DIR = "${config.services.moonraker.package}";
-      LOG_FILE = "${dataDir}/logs/ratos-configurator.log";
-      RATOS_DATA_DIR = "${dataDir}/ratos";
-      # Use the system's services instead of sudo scripts (src/server/platform).
-      RATOS_PLATFORM = "nixos";
-      # MCU firmware is built with the system instead of on the printer.
-      RATOS_FIRMWARE_DIR = "${mcuFirmware}";
-      # There are no git checkouts to ask for versions.
-      RATOS_VERSION = ratosVersion;
-      KLIPPER_VERSION = kalico.version;
-    };
+    environment = appEnvironment;
     path = with pkgs; [
       bash
       coreutils
@@ -133,8 +152,23 @@ in
     RatOS ${ratosVersion} (NixOS ${config.system.nixos.release})
   '';
 
+  systemd.services.klipper.path = [ ratosCli ];
+
+  # Beacon's own firmware updater, which needs root for the USB device. The
+  # configurator starts it in place of scripts/beacon-update.sh.
+  systemd.services.ratos-beacon-update = {
+    description = "Update Beacon firmware";
+    path = [ pkgs.dfu-util ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${kalico.pythonEnv}/bin/python ${beaconSrc}/update_firmware.py update all --no-sudo";
+      TimeoutStartSec = 300;
+    };
+  };
+
   environment.systemPackages = [
     configurator
+    ratosCli
     flash
   ];
 }

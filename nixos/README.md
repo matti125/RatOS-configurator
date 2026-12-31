@@ -221,8 +221,9 @@ Not done for Kalico:
   config asks it to power-cycle a USB hub. That will fail on this image.
 - **Cross compilation** is not handled; the package builds natively for
   aarch64 only.
-- **Beacon firmware update** (`update_firmware.py` from the Beacon
-  repository, which the Raspberry Pi OS image runs on update) is not included.
+- **Beacon firmware update**: `ratos-beacon-update.service` runs
+  `update_firmware.py` from the Beacon repository; the configurator starts
+  it. Not tried with a Beacon connected.
 - **Moonraker extensions** (timelapse) are not included.
 - **No run against a real MCU.** Tested only up to the point where Kalico
   starts, loads its config and fails to open the placeholder serial port. In
@@ -285,9 +286,14 @@ loader, no Wi-Fi, no Avahi), not on a board.
     repository, shown as the RatOS version and in `/etc/ratos-release`.
   - RatOS's udev rules (`/dev/RatOS/<serial>`, the per-board names) are
     installed with the script path pointing into the store.
-  - Does not work: updating Beacon firmware from the configurator (it says
-    so instead of trying), and the `ratos` command line tool, which still
-    calls `sudo`.
+  - The `ratos` command line tool is built into the package and is on the
+    PATH with the service's environment (there is no `.env` file); Kalico
+    runs `ratos postprocess` on every print file. `ratos doctor` and the
+    commands that switch branches or frontends repair or replace software in
+    place, which this system does not allow; they say so and stop.
+  - The debug archive takes the kernel log and the warnings of this boot
+    from the journal, since there are no log files under `/var/log`.
+  - The CPU governor is `performance`, as RatOS expects.
 - **MCU firmware** (`pkgs/mcu-firmware`): firmware for every board in
   `configuration/boards`, built from the same Kalico source as the host
   software, from each board's `firmware.config`. Nothing is compiled on the
@@ -318,10 +324,38 @@ loader, no Wi-Fi, no Avahi), not on a board.
   - The compiler is `gcc-arm-embedded-13`, the oldest in nixpkgs; the
     Raspberry Pi OS image has GCC 12. The firmware version string contains the
     build time, so the firmware is not reproducible bit for bit.
-- **Updating a running printer** without writing an image: `build.sh system
-  pi5` builds the system; its store paths are copied with `nix-store
-  --export` / `--import` over SSH and activated with
-  `switch-to-configuration`. Done by hand so far.
+- **Release images**: `build.sh release` builds both images and compresses
+  them to `out/release/ratos-nixos-<board>-<version>.img.zst` with a
+  `.sha256` next to each. About 2.0 GB each (9 GB raw); the system is 4.8 GB,
+  of which the configurator with its `node_modules` is 1 GB and
+  `linux-firmware` 0.8 GB.
+- **Binary cache** (`build.sh cache [pi5 pi4]`): copies each system with
+  everything it needs into `out/cache`, signed with the key in
+  `NIX_CACHE_KEY_FILE`, and writes `out/cache/system-<board>` naming the
+  system. The directory is static files for any web server (2.1 GB for one
+  board). A printer uses it when `nixos/binary-cache.json` (`{ "url": …,
+  "publicKey": … }`, not in git) exists at build time; it sets
+  `ratos.binaryCache`. Where the cache is hosted and who holds the signing
+  key is not decided; it was tested with throwaway keys and a web server on
+  the build machine. A path signed with another key is refused.
+- **Updates and rollback** (`pkgs/ratos-update`): `ratos-update apply`
+  reads `system-<board>` from the cache, fetches that system (only the paths
+  the printer lacks) and makes it the one that boots next; `ratos-update
+  rollback` makes the previous generation the next one; `status`, `check`
+  and `list` need no root. The configurator has the same as
+  `systemUpdateStatus`, `systemUpdateApply` and `systemUpdateRollback` in
+  its API, through `ratos-update@.service`; there is no page for it yet. An
+  update takes effect on reboot, never under a running print.
+  - Tested on the Pi 5 through the configurator's API: update offered,
+    applied (14 paths fetched), listed as the next boot, rolled back. The
+    Pi was not rebooted into the updated system in this test.
+  - `system-<board>` is not signed. Whoever controls the cache host can
+    offer an older signed system, nothing unsigned.
+  - Old generations are never deleted, so the drive fills up over many
+    updates. Moonraker's update manager is not connected to this.
+- **Copying a system by hand**, without a cache: `build.sh system pi5` builds
+  the system; its store paths are copied with `nix-store --export` /
+  `--import` over SSH and activated with `switch-to-configuration`.
 
 ## Known gaps and risks
 

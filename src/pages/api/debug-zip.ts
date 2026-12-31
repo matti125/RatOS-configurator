@@ -1,3 +1,4 @@
+import { getPlatform } from '@/server/platform';
 import path from 'path';
 import { NextApiRequest, NextApiResponse } from 'next';
 import { serverSchema } from '@/env/schema.mjs';
@@ -21,11 +22,8 @@ export const getDebugZipFiles = async () => {
 	]);
 	ratosFiles = ratosFiles.filter((file, index) => ratosFiles.indexOf(file) === index);
 
-	let logs = await glob([
-		`${environment.KLIPPER_CONFIG_PATH}/../logs/*.${extensions}`,
-		`${environment.LOG_FILE}`,
-		'/var/log/kern.+(log|log.1)',
-	]);
+	let logs = await glob([`${environment.KLIPPER_CONFIG_PATH}/../logs/*.${extensions}`, `${environment.LOG_FILE}`]);
+	logs = logs.concat(await getPlatform().collectSystemLogs());
 	logs = logs.filter((file, index) => logs.indexOf(file) === index);
 
 	let exclude = await glob([
