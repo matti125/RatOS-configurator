@@ -1,6 +1,15 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { getPlatform, PlatformUnsupportedError } from '@/server/platform';
-import { nmcliAddWifiArgs, parseNmcliWifiList, splitNmcliLine } from '@/server/platform/nixos';
+import { flashRequest, nmcliAddWifiArgs, parseNmcliWifiList, splitNmcliLine } from '@/server/platform/nixos';
+import {
+	copyPrebuiltFirmware,
+	NoPrebuiltFirmwareError,
+	readPrebuiltFirmwareConfig,
+} from '@/server/platform/prebuilt-firmware';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { parseMcuVersion } from '@/server/routers/mcu';
 
 describe('platform', () => {
 	const original = process.env.RATOS_PLATFORM;
@@ -26,12 +35,117 @@ describe('platform', () => {
 		expect(getPlatform().linksExtensionsAtRuntime).toBe(false);
 	});
 
-	test('NixOS refuses the privileged scripts with a message for the user', async () => {
+	test('NixOS refuses scripts it has no counterpart for, with a message for the user', async () => {
 		process.env.RATOS_PLATFORM = 'nixos';
 		await expect(getPlatform().runPrivilegedScript('klipper-compile.sh')).rejects.toThrow(PlatformUnsupportedError);
 		await expect(getPlatform().runPrivilegedScript('klipper-compile.sh')).rejects.toThrow(
 			/not available on this system \(nixos\)/,
 		);
+	});
+
+	test('firmware is prebuilt on NixOS only', () => {
+		const original = process.env.RATOS_FIRMWARE_DIR;
+		process.env.RATOS_FIRMWARE_DIR = '/firmware';
+		delete process.env.RATOS_PLATFORM;
+		expect(getPlatform().prebuiltFirmwareDir()).toBeNull();
+		process.env.RATOS_PLATFORM = 'nixos';
+		expect(getPlatform().prebuiltFirmwareDir()).toBe('/firmware');
+		if (original == null) {
+			delete process.env.RATOS_FIRMWARE_DIR;
+		} else {
+			process.env.RATOS_FIRMWARE_DIR = original;
+		}
+	});
+
+	describe('flash requests', () => {
+		const originalConfigPath = process.env.RATOS_CONFIGURATION_PATH;
+		let dir: string;
+		beforeEach(() => {
+			dir = mkdtempSync(path.join(tmpdir(), 'ratos-platform-'));
+			mkdirSync(path.join(dir, 'boards', 'some-board'), { recursive: true });
+			process.env.RATOS_CONFIGURATION_PATH = dir;
+		});
+		afterEach(() => {
+			rmSync(dir, { recursive: true, force: true });
+			process.env.RATOS_CONFIGURATION_PATH = originalConfigPath;
+		});
+
+		test('flashing through a path names the firmware after the MCU', () => {
+			expect(flashRequest('flash-path.sh', ['/dev/RatOS/btt-ebb42-12-t0'])).toBe(
+				'path|btt-ebb42-12-t0|/dev/RatOS/btt-ebb42-12-t0|',
+			);
+			expect(flashRequest('flash-path.sh', ['/dev/RatOS/some-board', '/dev/serial/by-id/usb-Klipper_x'])).toBe(
+				'path|some-board|/dev/RatOS/some-board|/dev/serial/by-id/usb-Klipper_x',
+			);
+		});
+
+		test('flashing in DFU mode', () => {
+			expect(flashRequest('dfu-flash.sh', ['/dev/RatOS/some-board'])).toBe('dfu|some-board|/dev/RatOS/some-board|');
+		});
+
+		test('a board script that flashes through its path becomes a path request', () => {
+			writeFileSync(
+				path.join(dir, 'boards', 'some-board', 'flash.sh'),
+				'#!/usr/bin/env bash\nMCU=/dev/some-board\nFLASH_SCRIPT=$(realpath "$SCRIPT_DIR/../../scripts/flash-path.sh")\n$FLASH_SCRIPT $MCU\n',
+			);
+			expect(flashRequest('board-script.sh', ['some-board/flash.sh'])).toBe('path|some-board|/dev/some-board|');
+		});
+
+		test('a board script that flashes another way has no counterpart', () => {
+			writeFileSync(
+				path.join(dir, 'boards', 'some-board', 'flash.sh'),
+				'#!/usr/bin/env bash\nMCU=/dev/some-board\n./scripts/flash-sdcard.sh $MCU generic\n',
+			);
+			expect(flashRequest('board-script.sh', ['some-board/flash.sh'])).toBeNull();
+			expect(flashRequest('board-script.sh', ['missing/flash.sh'])).toBeNull();
+		});
+
+		test('other scripts and arguments that could change the request are refused', () => {
+			expect(flashRequest('klipper-compile.sh', [])).toBeNull();
+			expect(flashRequest('../configuration/scripts/beacon-update.sh', [])).toBeNull();
+			expect(flashRequest('flash-path.sh', [])).toBeNull();
+			expect(flashRequest('flash-path.sh', ['/dev/RatOS/a|dfu|b'])).toBeNull();
+		});
+	});
+
+	describe('prebuilt firmware', () => {
+		let dir: string;
+		beforeEach(() => {
+			dir = mkdtempSync(path.join(tmpdir(), 'ratos-firmware-'));
+			mkdirSync(path.join(dir, 'firmware', 'some-board'), { recursive: true });
+			writeFileSync(path.join(dir, 'firmware', 'some-board', 'config'), 'CONFIG_MCU="stm32f446xx"\n');
+			writeFileSync(path.join(dir, 'firmware', 'some-board', 'klipper.bin'), 'bin');
+			mkdirSync(path.join(dir, 'firmware', 'pico-board'), { recursive: true });
+			writeFileSync(path.join(dir, 'firmware', 'pico-board', 'config'), 'CONFIG_MCU="rp2040"\n');
+			writeFileSync(path.join(dir, 'firmware', 'pico-board', 'klipper.bin'), 'bin');
+			writeFileSync(path.join(dir, 'firmware', 'pico-board', 'klipper.uf2'), 'uf2');
+		});
+		afterEach(() => {
+			rmSync(dir, { recursive: true, force: true });
+		});
+
+		test('gives the config the firmware was built from', () => {
+			expect(readPrebuiltFirmwareConfig(path.join(dir, 'firmware'), 'some-board')).toContain('stm32f446xx');
+		});
+
+		test('copies the kind of file the board asks for, replacing an older one', async () => {
+			const bin = path.join(dir, 'firmware-some-board.bin');
+			writeFileSync(bin, 'old');
+			await copyPrebuiltFirmware(path.join(dir, 'firmware'), 'some-board', bin);
+			expect(readFileSync(bin).toString()).toBe('bin');
+			const uf2 = path.join(dir, 'firmware-pico-board.uf2');
+			await copyPrebuiltFirmware(path.join(dir, 'firmware'), 'pico-board', uf2);
+			expect(readFileSync(uf2).toString()).toBe('uf2');
+		});
+
+		test('says so when the system has no firmware for a board', async () => {
+			expect(() => readPrebuiltFirmwareConfig(path.join(dir, 'firmware'), 'other-board')).toThrow(
+				NoPrebuiltFirmwareError,
+			);
+			await expect(
+				copyPrebuiltFirmware(path.join(dir, 'firmware'), '../some-board', path.join(dir, 'x.bin')),
+			).rejects.toThrow(NoPrebuiltFirmwareError);
+		});
 	});
 
 	describe('nmcli output', () => {
@@ -89,6 +203,22 @@ describe('platform', () => {
 			expect(args[args.indexOf('wifi-sec.psk') + 1]).toBe('pass phrase $HOME');
 			expect(args[args.indexOf('wifi.hidden') + 1]).toBe('yes');
 			expect(args[args.indexOf('ifname') + 1]).toBe('wlan0');
+		});
+	});
+
+	describe('firmware version', () => {
+		test('a version from a git checkout is reported as git describes it', () => {
+			expect(parseMcuVersion('Version: v2026.12.00-3-gd4ad27ec-dirty-20261201_101112-ratos\n')).toBe(
+				'v2026.12.00-3-gd4ad27ec',
+			);
+		});
+		test('a version from firmware built with the system matches the host software version', () => {
+			expect(parseMcuVersion('Version: 20261228-gca40231-NixOS-20261231_121423-c903c503a269\n')).toBe(
+				'20261228-gca40231-NixOS',
+			);
+		});
+		test('no version in the output', () => {
+			expect(parseMcuVersion('Version Check Complete')).toBeUndefined();
 		});
 	});
 });

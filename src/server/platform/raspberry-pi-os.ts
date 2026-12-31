@@ -40,5 +40,6 @@ export const raspberryPiOs: Platform = {
 		await promisify(exec)('reboot');
 	},
 	runPrivilegedScript: async (script, ...args) => await runSudoScript(script, ...args),
+	prebuiltFirmwareDir: () => null,
 	linksExtensionsAtRuntime: true,
 };

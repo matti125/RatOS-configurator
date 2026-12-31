@@ -6,7 +6,9 @@
 #   nixos/build.sh [pi5|pi4|all]        build images into nixos/out/   (default: all)
 #   nixos/build.sh check                evaluate both machines, build nothing
 #   nixos/build.sh package NAME         build one package of the flake (kalico,
-#                                       ratos-configurator) and print its store path
+#                                       ratos-configurator, mcu-firmware, ratos-flash) and print its store path
+#   nixos/build.sh system pi5|pi4       build the system without the image and print its
+#                                       store path, for updating a running printer
 #
 # Environment:
 #   SSH_PUBKEY_FILE  public key(s) allowed to log in as `pi`
@@ -28,7 +30,8 @@ case "$target" in
   pi5 | pi4) machines="$target" ;;
   check) machines="" ;;
   package) machines=""; package="${2:?package name}" ;;
-  *) echo "usage: $0 [pi5|pi4|all|check|package NAME]" >&2; exit 2 ;;
+  system) machines=""; system="${2:?machine name}" ;;
+  *) echo "usage: $0 [pi5|pi4|all|check|package NAME|system MACHINE]" >&2; exit 2 ;;
 esac
 
 if [ ! -f "$key" ]; then
@@ -56,7 +59,7 @@ docker run --rm -i \
   -v "$here/../src":/run/ratos/configurator-src:ro \
   -v "$out":/out \
   -v "$key":/run/ratos/authorized_keys:ro \
-  -e MACHINES="$machines" -e PACKAGE="${package:-}" \
+  -e MACHINES="$machines" -e PACKAGE="${package:-}" -e SYSTEM="${system:-}" \
   -e RATOS_VERSION="$(git -C "$here/.." describe --tags --always --dirty 2>/dev/null || true)" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$nix_image" bash -s <<'CONTAINER'
@@ -100,7 +103,16 @@ save_lock() {
 
 if [ -n "$PACKAGE" ]; then
   echo "== building package $PACKAGE"
-  nix build -L "path:$stage#packages.aarch64-linux.$PACKAGE" --no-link --print-out-paths
+  nix build -L --keep-going "path:$stage#packages.aarch64-linux.$PACKAGE" --no-link --print-out-paths
+  exit 0
+fi
+
+if [ -n "$SYSTEM" ]; then
+  # The system without the image around it, for updating a running printer.
+  # Kept from garbage collection until the next one is built.
+  echo "== building system $SYSTEM"
+  nix build -L "path:$stage#nixosConfigurations.$SYSTEM.config.system.build.toplevel" \
+    --out-link "/nix/var/nix/gcroots/ratos-system-$SYSTEM" --print-out-paths
   exit 0
 fi
 

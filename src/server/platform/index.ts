@@ -36,6 +36,11 @@ export interface Platform {
 	 */
 	runPrivilegedScript(script: string, ...args: string[]): Promise<ScriptResult>;
 	/**
+	 * Where firmware that was built with the system is, on a platform that doesn't compile firmware on
+	 * the printer. Null where the configurator compiles it in the Klipper checkout.
+	 */
+	prebuiltFirmwareDir(): string | null;
+	/**
 	 * Whether Klipper and Moonraker extensions are installed by linking them into the Klipper and
 	 * Moonraker checkouts at run time. False where they are part of the installed software.
 	 */

@@ -285,9 +285,43 @@ loader, no Wi-Fi, no Avahi), not on a board.
     repository, shown as the RatOS version and in `/etc/ratos-release`.
   - RatOS's udev rules (`/dev/RatOS/<serial>`, the per-board names) are
     installed with the script path pointing into the store.
-  - Does not work: compiling and flashing MCU firmware and updating Beacon
-    firmware from the configurator (it says so instead of trying), and the
-    `ratos` command line tool, which still calls `sudo`.
+  - Does not work: updating Beacon firmware from the configurator (it says
+    so instead of trying), and the `ratos` command line tool, which still
+    calls `sudo`.
+- **MCU firmware** (`pkgs/mcu-firmware`): firmware for every board in
+  `configuration/boards`, built from the same Kalico source as the host
+  software, from each board's `firmware.config`. Nothing is compiled on the
+  printer and there is no compiler on it. One directory per USB serial number
+  a board can have: the board id, and for toolboards also `<id>-t0` and
+  `<id>-t1`, because the serial number is compiled in and a toolboard gets the
+  serial number of its toolhead. 72 firmwares, 5 MB together.
+  - The configurator's "compile" hands out the prebuilt file
+    (`RATOS_FIRMWARE_DIR`), so downloading firmware for flashing by SD card
+    works as before.
+  - Flashing over USB and in DFU mode goes through `ratos-flash@.service`
+    (`pkgs/ratos-flash`), which runs as root and is started by the
+    configurator; the request is the unit's instance name and the result is
+    read from the journal. It follows `configuration/scripts/flash-path.sh`.
+    Tested on a Pi 5 with an Octopus Pro H723 V1.1 that came with Marlin:
+    flashed in DFU mode, then again over its USB path, both through the
+    configurator; the board came back as Klipper under `/dev/RatOS/` each
+    time and reports the same version as the host software. No other board
+    and no toolboard has been flashed with it.
+  - Left out, with the reason recorded in `flake.nix`: `ay-caramba` and
+    `ldo-orbitool-o2` (the firmware does not fit in the STM32F042's 32 KB with
+    this Kalico), `mellow-fly-sht-36-v3` (its `firmware.config` no longer
+    selects the RP2040), and `prusa-einsy` (AVR, no compiler set up). Whether
+    the first three build on the Raspberry Pi OS image with Kalico was not
+    checked. The three boards flashed through an SD card in the board
+    (`btt-skr-14`, `btt-skr-14-turbo`, `btt-skr-pro-12`) have firmware but
+    cannot be flashed from the configurator.
+  - The compiler is `gcc-arm-embedded-13`, the oldest in nixpkgs; the
+    Raspberry Pi OS image has GCC 12. The firmware version string contains the
+    build time, so the firmware is not reproducible bit for bit.
+- **Updating a running printer** without writing an image: `build.sh system
+  pi5` builds the system; its store paths are copied with `nix-store
+  --export` / `--import` over SSH and activated with
+  `switch-to-configuration`. Done by hand so far.
 
 ## Known gaps and risks
 

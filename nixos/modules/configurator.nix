@@ -11,6 +11,8 @@
   lib,
   pkgs,
   mkConfigurator,
+  mkMcuFirmware,
+  mkFlash,
   ratosVersion,
   ...
 }:
@@ -23,6 +25,8 @@ let
   port = 3000;
 
   configurator = mkConfigurator pkgs;
+  mcuFirmware = mkMcuFirmware pkgs;
+  flash = mkFlash pkgs;
   app = "${configurator}/lib/ratos-configurator";
 in
 {
@@ -52,6 +56,8 @@ in
       RATOS_DATA_DIR = "${dataDir}/ratos";
       # Use the system's services instead of sudo scripts (src/server/platform).
       RATOS_PLATFORM = "nixos";
+      # MCU firmware is built with the system instead of on the printer.
+      RATOS_FIRMWARE_DIR = "${mcuFirmware}";
       # There are no git checkouts to ask for versions.
       RATOS_VERSION = ratosVersion;
       KLIPPER_VERSION = kalico.version;
@@ -108,10 +114,27 @@ in
     });
   '';
 
+  # Flashing an MCU needs root. The configurator starts this unit with the
+  # request as the instance name (see pkgs/ratos-flash/ratos-flash.sh) and
+  # reads the result from the journal. Its user may start units through
+  # Moonraker's polkit rule.
+  systemd.services."ratos-flash@" = {
+    description = "Flash MCU firmware (%I)";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${flash}/bin/ratos-flash %I";
+      TimeoutStartSec = 300;
+    };
+  };
+  users.users.${user}.extraGroups = [ "systemd-journal" ];
+
   # Read by the configurator as the version of the operating system image.
   environment.etc."ratos-release".text = ''
     RatOS ${ratosVersion} (NixOS ${config.system.nixos.release})
   '';
 
-  environment.systemPackages = [ configurator ];
+  environment.systemPackages = [
+    configurator
+    flash
+  ];
 }

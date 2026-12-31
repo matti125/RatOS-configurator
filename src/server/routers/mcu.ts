@@ -5,6 +5,7 @@ import { promisify } from 'util';
 import { TRPCError } from '@trpc/server';
 import { runSudoScript } from '@/server/helpers/run-script';
 import { getPlatform } from '@/server/platform';
+import { copyPrebuiltFirmware, readPrebuiltFirmwareConfig } from '@/server/platform/prebuilt-firmware';
 import {
 	AutoFlashableBoard,
 	Board,
@@ -82,6 +83,22 @@ export const updateDetectionStatus = async (boards: BoardWithDetectionStatus[], 
 	});
 };
 
+/**
+ * Finds the firmware version in the output of check-version.py, in the form the host software reports
+ * its own version, so the two can be compared.
+ *
+ * Firmware built in a git checkout reports `git describe` (v0.12.0-123-gabcdef12) followed by build
+ * details. Firmware built with the system has no git version: it reports the version the system gave
+ * the host software, followed by the build's date and host name, which are dropped here.
+ */
+export const parseMcuVersion = (output: string): string | undefined => {
+	const fromGit = output.match(/Version:\s(v\d+\.\d+\.\d+-\d+-\w+)/)?.[1];
+	if (fromGit != null) {
+		return fromGit;
+	}
+	return output.match(/Version:\s(\S+)/)?.[1]?.replace(/-\d{8}_\d{6}-[^-\s]+$/, '');
+};
+
 export const compileFirmware = async <T extends boolean>(
 	board: Board,
 	toolhead?: ToolheadHelper<any> | null,
@@ -89,6 +106,38 @@ export const compileFirmware = async <T extends boolean>(
 ): Promise<T extends true ? string : Awaited<ReturnType<typeof runSudoScript>>> => {
 	let compileResult = null;
 	const environment = serverSchema.parse(process.env);
+	const prebuiltFirmwareDir = getPlatform().prebuiltFirmwareDir();
+	if (prebuiltFirmwareDir != null) {
+		// Firmware is built with the system: hand out what's there instead of compiling.
+		type Result = T extends true ? string : Awaited<ReturnType<typeof runSudoScript>>;
+		try {
+			if (board.isHost) {
+				// The host MCU is a service of the system, there's nothing to compile or copy.
+				return (
+					skipCompile
+						? readFileSync(path.join(board.path, 'firmware.config')).toString()
+						: { stdout: 'The host MCU is part of the system.', stderr: '' }
+				) as Result;
+			}
+			const serial = getBoardChipId(board, toolhead);
+			if (skipCompile) {
+				return readPrebuiltFirmwareConfig(prebuiltFirmwareDir, serial) as Result;
+			}
+			const source = await copyPrebuiltFirmware(
+				prebuiltFirmwareDir,
+				serial,
+				path.join(environment.RATOS_DATA_DIR, board.firmwareBinaryName),
+			);
+			return { stdout: `Using the firmware built with the system (${source}).`, stderr: '' } as Result;
+		} catch (e) {
+			const message = e instanceof Error ? e.message : e;
+			throw new TRPCError({
+				code: 'INTERNAL_SERVER_ERROR',
+				message: `Could not get firmware for ${board.name}: ${message}`,
+				cause: e,
+			});
+		}
+	}
 	try {
 		const dest = path.join(environment.KLIPPER_DIR, '.config');
 		await copyFile(path.join(board.path, 'firmware.config'), dest);
@@ -315,8 +364,7 @@ export const mcuRouter = router({
 					cause: error,
 				});
 			}
-			const versionRegEx = /Version:\s(v\d+\.\d+\.\d+-\d+-\w+)/;
-			return version.stdout.match(versionRegEx)?.[1];
+			return parseMcuVersion(version.stdout);
 		}),
 	compile: mcuProcedure
 		.input(

@@ -1,9 +1,69 @@
 import { execFile } from 'child_process';
+import { existsSync, readFileSync } from 'fs';
+import path from 'path';
 import { promisify } from 'util';
 import type { Network } from '@/server/helpers/iw';
-import { PlatformUnsupportedError, type Platform, type WifiNetworkInput } from '@/server/platform';
+import { PlatformUnsupportedError, type Platform, type ScriptResult, type WifiNetworkInput } from '@/server/platform';
 
 const run = async (command: string, args: string[]) => await promisify(execFile)(command, args);
+
+/**
+ * Turns one of the configurator's flashing scripts and its arguments into a request for the system's
+ * flashing service: `<mode>|<firmware name>|<mcu path>|<flash path>`. The firmware name is the MCU's
+ * USB serial number, which is also the last part of its path.
+ *
+ * Returns null for scripts that have no counterpart here: compiling (firmware is built with the
+ * system), board flash scripts that don't flash over USB, and Beacon's firmware update.
+ */
+export const flashRequest = (script: string, args: string[]): string | null => {
+	if (args.some((arg) => arg.includes('|'))) {
+		return null;
+	}
+	const forMcu = (mode: 'path' | 'dfu', mcu: string | undefined, flashPath?: string) =>
+		mcu == null || mcu === '' ? null : `${mode}|${path.basename(mcu)}|${mcu}|${flashPath ?? ''}`;
+	if (script === 'flash-path.sh') {
+		return forMcu('path', args[0], args[1]);
+	}
+	if (script === 'dfu-flash.sh') {
+		return forMcu('dfu', args[0]);
+	}
+	if (script === 'board-script.sh' && args[0] != null && process.env.RATOS_CONFIGURATION_PATH != null) {
+		// A control board's own flash script. Nearly all of them only name the board's path and hand it
+		// to flash-path.sh; those can be flashed here, the others (flashing through an SD card) can't.
+		const boardScript = path.join(process.env.RATOS_CONFIGURATION_PATH, 'boards', args[0]);
+		if (!existsSync(boardScript)) {
+			return null;
+		}
+		const content = readFileSync(boardScript).toString();
+		const mcu = content.match(/^MCU=(\/dev\/[A-Za-z0-9._\/-]+)\s*$/m)?.[1];
+		return content.includes('flash-path.sh') ? forMcu('path', mcu) : null;
+	}
+	return null;
+};
+
+/**
+ * Starts the system's flashing service for a request and returns what it printed. The service runs
+ * as root; the configurator's user is allowed to start it and to read its log.
+ */
+const runFlashUnit = async (request: string): Promise<ScriptResult> => {
+	const unit = (await run('systemd-escape', ['--template=ratos-flash@.service', request])).stdout.trim();
+	const since = `@${Math.floor(Date.now() / 1000)}`;
+	let failed = false;
+	try {
+		await run('systemctl', ['start', unit]);
+	} catch (e) {
+		failed = true;
+	}
+	const log = await run('journalctl', ['--unit', unit, '--since', since, '--output', 'cat', '--no-pager'])
+		.then((res) => res.stdout)
+		.catch(() => '');
+	if (failed) {
+		// The log has been read; don't leave the unit behind as a failed part of the system.
+		await run('systemctl', ['reset-failed', unit]).catch(() => undefined);
+		throw new Error('An error occured while attempting to flash: \n' + log);
+	}
+	return { stdout: log, stderr: '' };
+};
 
 /** The name of the one wifi connection the configurator manages, as on the Raspberry Pi OS image. */
 export const WIFI_CONNECTION_NAME = 'ratos-wifi';
@@ -154,10 +214,13 @@ export const nixos: Platform = {
 	reboot: async () => {
 		await run('systemctl', ['reboot']);
 	},
-	runPrivilegedScript: async () => {
-		// MCU and Beacon firmware are compiled in the Klipper checkout and flashed by root scripts on
-		// the Raspberry Pi OS image. Here Klipper is read-only and there is no sudo.
-		throw new PlatformUnsupportedError('Compiling and flashing firmware from the configurator', 'nixos');
+	runPrivilegedScript: async (script, ...args) => {
+		const request = flashRequest(script, args);
+		if (request == null) {
+			throw new PlatformUnsupportedError(`Running ${path.basename(script)} from the configurator`, 'nixos');
+		}
+		return await runFlashUnit(request);
 	},
+	prebuiltFirmwareDir: () => process.env.RATOS_FIRMWARE_DIR ?? null,
 	linksExtensionsAtRuntime: false,
 };

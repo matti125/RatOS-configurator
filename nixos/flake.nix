@@ -72,13 +72,39 @@
         pkgs.callPackage ./pkgs/kalico (
           {
             src = kalico;
-            version = "${builtins.substring 0 8 kalico.lastModifiedDate}-g${kalico.shortRev}-NixOS";
+            version = kalicoVersion;
           }
           // import ./pkgs/kalico/ratos-extensions.nix {
             inherit ratosKlippy beacon;
             pygam = ./pkgs/pygam;
           }
         );
+
+      kalicoVersion = "${builtins.substring 0 8 kalico.lastModifiedDate}-g${kalico.shortRev}-NixOS";
+
+      # MCU firmware for every supported board, and the program that flashes it.
+      mkMcuFirmware =
+        pkgs:
+        pkgs.callPackage ./pkgs/mcu-firmware {
+          src = kalico;
+          version = kalicoVersion;
+          boards = ratosConfigurationSrc + "/boards";
+          # The oldest ARM compiler in nixpkgs, to stay close to GCC 12 of the
+          # Raspberry Pi OS image, which is what RatOS's firmware is used with.
+          gcc-arm-embedded = pkgs.gcc-arm-embedded-13;
+          unbuildable = {
+            ay-caramba = "does not fit in the STM32F042's 32 KB with this Kalico (769 bytes over)";
+            ldo-orbitool-o2 = "does not fit in the STM32F042's 32 KB with this Kalico (1405 bytes over)";
+            mellow-fly-sht-36-v3 = "its firmware.config predates Kalico's RP2040/RP2350 option and no longer selects the RP2040";
+          };
+        };
+      mkFlash =
+        pkgs:
+        pkgs.callPackage ./pkgs/ratos-flash {
+          src = kalico;
+          version = kalicoVersion;
+          firmware = mkMcuFirmware pkgs;
+        };
 
       mkConfigurator =
         pkgs:
@@ -105,6 +131,8 @@
               nixos-raspberrypi
               mkKalico
               mkConfigurator
+              mkMcuFirmware
+              mkFlash
               ratosConfigurationSrc
               ratosConfiguratorSrc
               ratosVersion
@@ -128,6 +156,8 @@
       # nix build .#packages.aarch64-linux.kalico
       packages.aarch64-linux.kalico = mkKalico nixpkgs.legacyPackages.aarch64-linux;
       packages.aarch64-linux.ratos-configurator = mkConfigurator nixpkgs.legacyPackages.aarch64-linux;
+      packages.aarch64-linux.mcu-firmware = mkMcuFirmware nixpkgs.legacyPackages.aarch64-linux;
+      packages.aarch64-linux.ratos-flash = mkFlash nixpkgs.legacyPackages.aarch64-linux;
 
       # nix build .#images.pi5
       images = builtins.mapAttrs (_: machine: machine.config.system.build.sdImage) self.nixosConfigurations;
