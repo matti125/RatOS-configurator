@@ -326,7 +326,8 @@ loader, no Wi-Fi, no Avahi), not on a board.
     build time, so the firmware is not reproducible bit for bit.
 - **Release images**: `build.sh release` builds both images and compresses
   them to `out/release/ratos-nixos-<board>-<version>.img.zst` with a
-  `.sha256` next to each. About 2.0 GB each (9 GB raw); the system is 4.8 GB,
+  `.sha256` next to each. About 1.9 GB each (9 GB raw), under the 2 GiB
+  that GitHub Releases takes; the system is 4.8 GB,
   of which the configurator with its `node_modules` is 1 GB and
   `linux-firmware` 0.8 GB.
 - **Binary cache** (`build.sh cache [pi5 pi4]`): copies each system with
@@ -338,6 +339,23 @@ loader, no Wi-Fi, no Avahi), not on a board.
   `ratos.binaryCache`. Where the cache is hosted and who holds the signing
   key is not decided; it was tested with throwaway keys and a web server on
   the build machine. A path signed with another key is refused.
+- **Publishing** (`publish.sh`): the cache goes to Cloudflare R2, the images
+  to GitHub Releases.
+  - `publish.sh cache` uploads `out/cache` to the bucket named in
+    `R2_BUCKET`, with an R2 API token as `AWS_ACCESS_KEY_ID` and
+    `AWS_SECRET_ACCESS_KEY` in the environment. It deletes nothing and
+    uploads in an order that never offers a printer something that is not
+    there yet: archives, then their descriptions, last `system-<board>`.
+    Tested against a local S3 server (2013 files, a second run uploads
+    nothing, Nix fetched the system back over HTTP), not against R2.
+  - `publish.sh images TAG` uploads `out/release` as a draft GitHub release.
+    GitHub takes files under 2 GiB; it stops if an image is larger.
+  - To set up, once: make an R2 bucket and give it a public address (a
+    custom domain or its r2.dev address); make an API token that may write
+    to that bucket; make the signing key with `nix key generate-secret
+    --key-name NAME > FILE` and keep the file off the repository. Then put
+    the public address and the public key (`build.sh cache` prints it) into
+    `nixos/binary-cache.json` and build images from that.
 - **Updates and rollback** (`pkgs/ratos-update`): `ratos-update apply`
   reads `system-<board>` from the cache, fetches that system (only the paths
   the printer lacks) and makes it the one that boots next; `ratos-update
@@ -347,12 +365,26 @@ loader, no Wi-Fi, no Avahi), not on a board.
   its API, through `ratos-update@.service`; there is no page for it yet. An
   update takes effect on reboot, never under a running print.
   - Tested on the Pi 5 through the configurator's API: update offered,
-    applied (14 paths fetched), listed as the next boot, rolled back. The
-    Pi was not rebooted into the updated system in this test.
-  - `system-<board>` is not signed. Whoever controls the cache host can
-    offer an older signed system, nothing unsigned.
-  - Old generations are never deleted, so the drive fills up over many
-    updates. Moonraker's update manager is not connected to this.
+    applied (14 paths fetched), rebooted into the updated system, rolled
+    back, rebooted into the previous one. Kalico was ready after each boot.
+  - `system-<board>` is not signed, so whoever controls the cache host
+    could point it at an older signed system. Each system records when its
+    source is from (the commit's time; the build time for uncommitted
+    changes), and `apply` refuses one older than the system it would
+    replace unless called with `--allow-older`. Tested on the Pi 5: refused
+    through the configurator, taken with the option.
+  - After an update the three newest generations are kept and what only
+    older ones needed is removed (on the Pi 5: seven generations and 11 GB
+    became three and 5.4 GB). The running system is never removed.
+  - Moonraker's update manager offers it as its "System" update
+    (`pkgs/moonraker`, a patch that adds a provider next to the apt one):
+    refreshing asks `ratos-update check`, the offered system is listed as
+    the one package, and updating runs `ratos-update apply`. Tested on the
+    Pi 5 through Moonraker's API (refresh found the system, update applied
+    it, no warnings left in Moonraker); not looked at in Mainsail. Klipper
+    and Moonraker have empty entries there, since they are not checkouts.
+  - Run by the printer's user, `ratos-update apply` and `rollback` start
+    their service and print its output, so neither needs `sudo`.
 - **Copying a system by hand**, without a cache: `build.sh system pi5` builds
   the system; its store paths are copied with `nix-store --export` /
   `--import` over SSH and activated with `switch-to-configuration`.

@@ -49,14 +49,19 @@ export const flashRequest = (script: string, args: string[]): string | null => {
  * and to read their log.
  */
 const runUnit = async (unit: string, what: string): Promise<ScriptResult> => {
-	const since = `@${Math.floor(Date.now() / 1000)}`;
+	// Where the journal is now, so that only this run's lines are read: a time is too coarse when
+	// the same unit ran a moment ago.
+	const cursor = await run('journalctl', ['--lines', '0', '--show-cursor', '--quiet'])
+		.then((res) => res.stdout.match(/-- cursor: (\S+)/)?.[1])
+		.catch(() => undefined);
+	const since = cursor != null ? ['--after-cursor', cursor] : ['--since', `@${Math.floor(Date.now() / 1000)}`];
 	let failed = false;
 	try {
 		await run('systemctl', ['start', unit]);
 	} catch (e) {
 		failed = true;
 	}
-	const log = await run('journalctl', ['--unit', unit, '--since', since, '--output', 'cat', '--no-pager'])
+	const log = await run('journalctl', ['--unit', unit, ...since, '--output', 'cat', '--no-pager'])
 		.then((res) => res.stdout)
 		.catch(() => '');
 	if (failed) {

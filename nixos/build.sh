@@ -62,6 +62,14 @@ fi
 
 mkdir -p "$out"
 
+# When the source is from: the time of the commit, or now if there are changes
+# on top of it. A printer refuses an update older than what it has.
+if [ -n "$(git -C "$here/.." status --porcelain 2>/dev/null)" ]; then
+  source_date=$(date +%s)
+else
+  source_date=$(git -C "$here/.." log -1 --format=%ct 2>/dev/null || true)
+fi
+
 # The flake is built from a staging copy inside the container: tracked files
 # plus the public key. That keeps the key out of the working tree and keeps
 # out/ (gigabytes) out of the flake source.
@@ -76,6 +84,7 @@ docker run --rm -i \
   -e CACHE="${cache:-}" \
   -e MACHINES="$machines" -e PACKAGE="${package:-}" -e SYSTEM="${system:-}" \
   -e RATOS_VERSION="$(git -C "$here/.." describe --tags --always --dirty 2>/dev/null || true)" \
+  -e RATOS_SOURCE_DATE="$source_date" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
   "$nix_image" bash -s <<'CONTAINER'
 set -euo pipefail
@@ -96,6 +105,7 @@ cp -r /run/ratos/configuration "$stage"/ratos-configuration
 cp -r /run/ratos/configuration/klippy "$stage"/ratos-klippy
 # What `git describe` says in the repository. The system has no checkout to ask.
 [ -n "$RATOS_VERSION" ] && printf '%s\n' "$RATOS_VERSION" > "$stage"/ratos-version
+[ -n "$RATOS_SOURCE_DATE" ] && printf '%s\n' "$RATOS_SOURCE_DATE" > "$stage"/ratos-source-date
 # The configurator app, src/ of this repository, without what a local
 # `pnpm install` or build leaves behind.
 mkdir "$stage"/ratos-configurator-src
@@ -191,7 +201,9 @@ if [ -n "${release:-}" ]; then
   for m in $machines; do
     name="ratos-nixos-$m-$version.img.zst"
     echo "== compressing $name"
-    zstd -q -T0 -12 -f "$out/ratos-nixos-$m.img" -o "$out/release/$name"
+    # Level 19 with a long window: GitHub Releases takes files under 2 GiB,
+    # and level 12 leaves these just over it. Any zstd unpacks it as usual.
+    zstd -q -T0 -19 --long=27 -f "$out/ratos-nixos-$m.img" -o "$out/release/$name"
     (cd "$out/release" && shasum -a 256 "$name" > "$name.sha256")
   done
   ls -lh "$out/release"

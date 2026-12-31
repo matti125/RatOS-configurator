@@ -9,6 +9,7 @@
   gnused,
   curl,
   nix,
+  systemd,
   # pi5 or pi4: which system of the cache this printer runs.
   machine,
   # URL of the binary cache, or null.
@@ -37,6 +38,7 @@ runCommand "ratos-update"
           gnused
           curl
           nix
+          systemd
         ]
       }
   ''

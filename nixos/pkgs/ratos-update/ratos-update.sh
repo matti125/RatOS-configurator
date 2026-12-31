@@ -4,6 +4,7 @@
 #   ratos-update check       exit 0 if the cache offers another system, 1 if not
 #   ratos-update apply       fetch the offered system and make it the one that
 #                            boots next; it takes effect on reboot
+#                            (--allow-older: also take an older system)
 #   ratos-update rollback    make the previous system the one that boots next
 #   ratos-update list        the systems kept on this printer
 #
@@ -15,22 +16,49 @@
 # deleted, so going back is a matter of choosing one.
 #
 # Only signed paths are accepted (nix.settings.trusted-public-keys). The file
-# that names the current system is not signed: whoever controls the cache host
-# can offer an older signed system, but nothing that was not built and signed
-# for RatOS.
+# that names the current system is not signed, so whoever controls the cache
+# host could point it at an older signed system. apply therefore refuses a
+# system whose source is older than that of the one it would replace.
 #
-# apply and rollback need root; the configurator starts them as
-# ratos-update@apply.service and ratos-update@rollback.service.
+# Each update leaves the systems kept at $keep (the newest ones) and removes
+# what only older ones needed. The running system is never removed.
+#
+# apply and rollback need root. Run by anyone else they start
+# ratos-update@apply.service or ratos-update@rollback.service, which the
+# printer's user may do, and print what the service says. That is how the
+# configurator and Moonraker's update manager run them.
 
 set -euo pipefail
 
 machine=@machine@
 cache=@cache@
 profile=/nix/var/nix/profiles/system
+keep=3
 
-usage() { sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-need_root() { [ "$(id -u)" -eq 0 ] || { echo "ratos-update $1 must run as root"; exit 1; }; }
+usage() { sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+# Goes on as root, or hands the action to its service and exits with its result.
+need_root() {
+	[ "$(id -u)" -eq 0 ] && return 0
+	if [ $# -gt 1 ]; then
+		echo "ratos-update $* must run as root"
+		exit 1
+	fi
+	local unit="ratos-update@$1.service" cursor status=0
+	cursor=$(journalctl --lines 0 --show-cursor --quiet | sed -n 's/^-- cursor: //p')
+	systemctl start "$unit" || status=$?
+	journalctl --unit "$unit" ${cursor:+--after-cursor "$cursor"} --output cat --no-pager || true
+	# Don't leave the unit behind as a failed part of the system.
+	[ "$status" -eq 0 ] || systemctl reset-failed "$unit" 2> /dev/null || true
+	exit "$status"
+}
 version_of() { cat "$1/ratos-version" 2>/dev/null || echo "unknown"; }
+# When a system's source is from, in seconds; 0 for one that does not say.
+source_date_of() {
+	local date
+	date=$(cat "$1/ratos-source-date" 2>/dev/null || echo 0)
+	[[ "$date" =~ ^[0-9]+$ ]] || date=0
+	echo "$date"
+}
 
 # Prints the store path the cache offers for this board.
 offered() {
@@ -76,20 +104,31 @@ check)
 	[ "$path" != "$(readlink -f "$profile")" ] && echo "$path"
 	;;
 apply)
-	need_root apply
+	need_root "$@"
 	path=$(offered)
 	if [ "$path" = "$(readlink -f "$profile")" ]; then
 		echo "Already up to date."
 		exit 0
 	fi
 	echo "Fetching $path"
-	nix-store --realise "$path" > /dev/null
+	# No root is added here: the profile becomes one below.
+	nix-store --realise "$path" > /dev/null 2> >(grep -v "add-root" >&2)
 	[ -x "$path/bin/switch-to-configuration" ] || { echo "$path is not a system"; exit 1; }
+	if [ "${2:-}" != "--allow-older" ] &&
+		[ "$(source_date_of "$path")" -lt "$(source_date_of "$(readlink -f "$profile")")" ]; then
+		echo "The offered system ($(version_of "$path")) is older than the current one ($(version_of "$(readlink -f "$profile")")). Not updating."
+		echo "To take it anyway: ratos-update apply --allow-older"
+		exit 1
+	fi
 	activate_for_next_boot "$path"
+	# Old systems go only after the new one is in place.
+	nix-env --profile "$profile" --delete-generations "+$keep" || true
+	"$path/bin/switch-to-configuration" boot > /dev/null || true
+	nix-store --gc > /dev/null 2>&1 || echo "Could not remove old files; the update itself is done."
 	echo "Updated to $(version_of "$path"). Reboot to start it."
 	;;
 rollback)
-	need_root rollback
+	need_root "$@"
 	before=$(readlink -f "$profile")
 	nix-env --profile "$profile" --rollback
 	after=$(readlink -f "$profile")

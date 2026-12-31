@@ -61,6 +61,12 @@
 
       # The RatOS version shown by the configurator and in /etc/ratos-release:
       # what `git describe` said when build.sh staged the sources.
+      # Seconds since 1970 of the source this was built from; 0 if unknown.
+      ratosSourceDate =
+        if builtins.pathExists ./ratos-source-date then
+          nixpkgs.lib.toInt (nixpkgs.lib.fileContents ./ratos-source-date)
+        else
+          0;
       ratosVersion =
         if builtins.pathExists ./ratos-version then
           nixpkgs.lib.fileContents ./ratos-version
@@ -137,6 +143,7 @@
               ratosConfigurationSrc
               ratosConfiguratorSrc
               ratosVersion
+              ratosSourceDate
               ;
           };
           modules = [

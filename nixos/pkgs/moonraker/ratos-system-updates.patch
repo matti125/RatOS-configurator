@@ -1,0 +1,72 @@
+--- a/moonraker/components/update_manager/system_deploy.py	2026-12-31 17:22:10
++++ b/moonraker/components/update_manager/system_deploy.py	2026-12-31 17:22:35
+@@ -67,6 +67,8 @@
+                 self.server.add_warning(
+                     "Unable to initialize System Update Provider for "
+                     f"distribution: {dist_id}")
++            elif isinstance(fallback, RatosSystemProvider):
++                provider = fallback
+             else:
+                 self.log_info("PackageDeploy: Using APT CLI Provider")
+                 self.prefix = "Package Manager APT: "
+@@ -78,6 +80,16 @@
+         # Currently only the API Fallback provider is available
+         shell_cmd: SCMDComp
+         shell_cmd = self.server.lookup_component("shell_command")
++        # RatOS on NixOS: the system is updated as a whole by ratos-update
++        cmd = shell_cmd.build_shell_command("sh -c 'command -v ratos-update'")
++        try:
++            await cmd.run_with_response()
++        except shell_cmd.error:
++            pass
++        else:
++            self.log_info("PackageDeploy: Using RatOS System Provider")
++            self.prefix = "RatOS System: "
++            return RatosSystemProvider(self.cmd_helper)
+         cmd = shell_cmd.build_shell_command("sh -c 'command -v apt'")
+         try:
+             ret = await cmd.run_with_response()
+@@ -173,7 +185,43 @@
+ 
+     async def upgrade_system(self) -> None:
+         raise self.server.error("Cannot upgrade packages, no provider set")
++
++class RatosSystemProvider(BasePackageProvider):
++    """RatOS on NixOS.  There are no packages to update one by one: the
++    binary cache offers a whole system, which ratos-update fetches and
++    makes the one that boots next.  The "package list" is that system."""
++
++    async def refresh_packages(self, notify: bool = False) -> None:
++        # Nothing is kept locally about what the cache offers
++        pass
++
++    async def get_packages(self) -> List[str]:
++        shell_cmd = self.cmd_helper.get_shell_command()
++        try:
++            # Prints the offered system; fails if there is none, no cache
++            # is configured or it cannot be reached
++            res = await shell_cmd.exec_cmd(
++                "ratos-update check", timeout=60., log_complete=False)
++        except Exception:
++            return []
++        return [
++            p.strip().rsplit("/", maxsplit=1)[-1]
++            for p in res.split("\n") if p.strip()
++        ]
+ 
++    async def install_packages(self,
++                               package_list: List[str],
++                               **kwargs
++                               ) -> None:
++        raise self.server.error(
++            "Packages cannot be installed on this system: its software "
++            "is one read-only whole")
++
++    async def upgrade_system(self) -> None:
++        await self.cmd_helper.run_cmd(
++            "ratos-update apply", timeout=3600., notify=True)
++
++
+ class AptCliProvider(BasePackageProvider):
+     APT_CMD = "sudo DEBIAN_FRONTEND=noninteractive apt-get"
+ 

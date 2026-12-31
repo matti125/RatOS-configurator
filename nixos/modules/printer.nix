@@ -149,7 +149,8 @@ in
         ];
       };
       # As in RatOS's moonraker.conf. Its update_manager sections are left
-      # out: software changes with the system here, not through Moonraker.
+      # out: software changes with the system here (modules/common.nix sets
+      # up the update manager for that), not part by part.
       file_manager.enable_object_processing = false;
       announcements.subscriptions = [
         "RatOS"
