@@ -19,6 +19,8 @@ export type InstalledSystem = {
 	path: string;
 	/** When it was installed, as an ISO date, or null if that isn't known. */
 	installed: string | null;
+	/** When its source is from (the commit's time), as an ISO date, or null if that isn't known. */
+	sourceDate: string | null;
 	running: boolean;
 	nextBoot: boolean;
 };

@@ -33,7 +33,7 @@ describe('platform', () => {
 		]);
 		expect(systems[1].path).toBe('/nix/store/jcm17m2y04rw91zndk8z8gppdh41vndv-nixos-system');
 		// Neither the running system nor the profile exists where the tests run.
-		expect(systems.every((s) => !s.running && s.installed == null)).toBe(true);
+		expect(systems.every((s) => !s.running && s.installed == null && s.sourceDate == null)).toBe(true);
 	});
 
 	const original = process.env.RATOS_PLATFORM;

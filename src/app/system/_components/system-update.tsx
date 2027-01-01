@@ -9,8 +9,8 @@ import { InfoMessage } from '@/components/common/info-message';
 import { Badge } from '@/components/common/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
-const formatInstalled = (installed: string | null) =>
-	installed == null ? '' : new Date(installed).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const formatDate = (date: string | null) =>
+	date == null ? '' : new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 /**
  * The systems kept on the printer. The whole software of the printer is one system; an update adds
@@ -114,6 +114,7 @@ export const SystemUpdate: React.FC = () => {
 					<TableRow>
 						<TableHead>System</TableHead>
 						<TableHead>Version</TableHead>
+						<TableHead>Version date</TableHead>
 						<TableHead>Installed</TableHead>
 						<TableHead />
 						<TableHead />
@@ -124,7 +125,8 @@ export const SystemUpdate: React.FC = () => {
 						<TableRow key={system.number}>
 							<TableCell className="font-medium">{system.number}</TableCell>
 							<TableCell title={system.path}>{system.version}</TableCell>
-							<TableCell>{formatInstalled(system.installed)}</TableCell>
+							<TableCell>{formatDate(system.sourceDate)}</TableCell>
+							<TableCell>{formatDate(system.installed)}</TableCell>
 							<TableCell>
 								<div className="flex flex-wrap gap-2">
 									{system.running && <Badge color="green">Running</Badge>}

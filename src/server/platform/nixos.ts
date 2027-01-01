@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
-import { lstat, mkdtemp, realpath, writeFile } from 'fs/promises';
+import { lstat, mkdtemp, readFile, realpath, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { promisify } from 'util';
@@ -200,11 +200,16 @@ export const parseSystemList = async (list: string): Promise<InstalledSystem[]> 
 		const installed = await lstat(`${systemProfile}-${number}-link`)
 			.then((stat) => stat.mtime.toISOString())
 			.catch(() => null);
+		const sourceDate = await readFile(path.join(match[4], 'ratos-source-date'), 'utf8')
+			.then((seconds) => parseInt(seconds, 10))
+			.then((seconds) => (seconds > 0 ? new Date(seconds * 1000).toISOString() : null))
+			.catch(() => null);
 		systems.push({
 			number,
 			version: match[3],
 			path: match[4],
 			installed,
+			sourceDate,
 			running: match[4] === running,
 			nextBoot: match[1] === '*',
 		});

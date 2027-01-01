@@ -20,6 +20,8 @@
 #                    never copied into the repository.
 #   NIX_CACHE_KEY_FILE  for `cache`: the secret key the cache is signed with. Mounted
 #                    read-only into the build container, never copied.
+#   ALLOW_DIRTY      set to 1 to let `release` and `cache` build from a working tree
+#                    with uncommitted changes (test builds only)
 #   NIX_IMAGE        container image with Nix   (default: nixos/nix:2.36.1)
 #   NIX_VOLUME       Docker volume holding /nix (default: ratos-nixos-store)
 set -euo pipefail
@@ -64,7 +66,16 @@ mkdir -p "$out"
 
 # When the source is from: the time of the commit, or now if there are changes
 # on top of it. A printer refuses an update older than what it has.
-if [ -n "$(git -C "$here/.." status --porcelain 2>/dev/null)" ]; then
+changes=$(git -C "$here/.." status --porcelain 2>/dev/null || true)
+if [ -n "$changes" ]; then
+  # What gets published must be traceable to a commit, and two builds of one
+  # changed tree would carry the same version.
+  if [ -n "${release:-}${cache:-}" ] && [ -z "${ALLOW_DIRTY:-}" ]; then
+    echo "The working tree has changes that are not committed:" >&2
+    printf '%s\n' "$changes" | head -20 >&2
+    echo "A release or cache is built from a commit. Commit the changes, or set ALLOW_DIRTY=1 for a test build." >&2
+    exit 1
+  fi
   source_date=$(date +%s)
 else
   source_date=$(git -C "$here/.." log -1 --format=%ct 2>/dev/null || true)
