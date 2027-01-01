@@ -64,11 +64,16 @@ source_date_of() {
 # Prints the store path the cache offers for this board.
 offered() {
 	[ -n "$cache" ] || { echo "No binary cache is configured for this system (ratos.binaryCache)." >&2; return 1; }
-	local path
-	path=$(curl --fail --silent --show-error --location --max-time 30 "$cache/system-$machine") || {
-		echo "Could not read $cache/system-$machine" >&2
+	local path status=0
+	path=$(curl --fail --silent --location --max-time 30 "$cache/system-$machine") || status=$?
+	if [ "$status" -eq 22 ]; then
+		# The server answered, but not with the file.
+		echo "The update server has no system for this printer ($cache/system-$machine)." >&2
 		return 1
-	}
+	elif [ "$status" -ne 0 ]; then
+		echo "The update server could not be reached ($cache)." >&2
+		return 1
+	fi
 	# The file is not signed, so it is not trusted to be anything but a store path.
 	[[ "$path" =~ ^/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+-]+$ ]] || {
 		echo "$cache/system-$machine does not name a system" >&2
