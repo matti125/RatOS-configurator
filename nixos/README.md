@@ -335,10 +335,13 @@ loader, no Wi-Fi, no Avahi), not on a board.
   `NIX_CACHE_KEY_FILE`, and writes `out/cache/system-<board>` naming the
   system. The directory is static files for any web server (2.1 GB for one
   board). A printer uses it when `nixos/binary-cache.json` (`{ "url": …,
-  "publicKey": … }`, not in git) exists at build time; it sets
-  `ratos.binaryCache`. Where the cache is hosted and who holds the signing
-  key is not decided; it was tested with throwaway keys and a web server on
-  the build machine. A path signed with another key is refused.
+  "publicKey": … }`) exists at build time; it sets `ratos.binaryCache`.
+  The file names whoever publishes the builds: the one in git points at
+  `https://cache.secium.fi`, so printers built from this repository take
+  updates from there and accept only that key. Someone publishing their own
+  builds replaces it with their own address and public key. Neither value
+  is secret; the secret key stays with the publisher, outside the
+  repository. A path signed with another key is refused.
 - **Publishing** (`publish.sh`): the cache goes to Cloudflare R2, the images
   to GitHub Releases.
   - `publish.sh cache` uploads `out/cache` to the bucket named in
