@@ -12,6 +12,17 @@ export type WifiNetworkInput = {
 
 export type ScriptResult = { stdout: string; stderr: string };
 
+/** One of the systems kept on the printer. Any of them can be started on the next boot. */
+export type InstalledSystem = {
+	number: number;
+	version: string;
+	path: string;
+	/** When it was installed, as an ISO date, or null if that isn't known. */
+	installed: string | null;
+	running: boolean;
+	nextBoot: boolean;
+};
+
 export interface SystemUpdate {
 	/** What runs now, what boots next and what is on offer, as text for the user. */
 	status(): Promise<string>;
@@ -21,6 +32,10 @@ export interface SystemUpdate {
 	apply(): Promise<ScriptResult>;
 	/** Makes the previous system the one that boots next. Takes effect on reboot. */
 	rollback(): Promise<ScriptResult>;
+	/** The systems kept on the printer, oldest first. */
+	systems(): Promise<InstalledSystem[]>;
+	/** Makes the kept system with this number the one that boots next. Takes effect on reboot. */
+	select(number: number): Promise<ScriptResult>;
 }
 
 /**

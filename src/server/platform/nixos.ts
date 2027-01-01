@@ -1,11 +1,17 @@
 import { execFile } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
-import { mkdtemp, writeFile } from 'fs/promises';
+import { lstat, mkdtemp, realpath, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { promisify } from 'util';
 import type { Network } from '@/server/helpers/iw';
-import { PlatformUnsupportedError, type Platform, type ScriptResult, type WifiNetworkInput } from '@/server/platform';
+import {
+	PlatformUnsupportedError,
+	type InstalledSystem,
+	type Platform,
+	type ScriptResult,
+	type WifiNetworkInput,
+} from '@/server/platform';
 
 const run = async (command: string, args: string[]) => await promisify(execFile)(command, args);
 
@@ -176,6 +182,36 @@ const getWifiDevice = async (): Promise<string | null> => {
  * NixOS: no sudo. The configurator's user is allowed, through polkit, to manage network connections
  * (NetworkManager), set the host name (hostnamed) and reboot (logind), and that's all it uses here.
  */
+const systemProfile = '/nix/var/nix/profiles/system';
+
+/**
+ * Reads the lines of `ratos-update list`: a `*` for the system that boots next, its number, its
+ * version and its store path.
+ */
+export const parseSystemList = async (list: string): Promise<InstalledSystem[]> => {
+	const running = await realpath('/run/current-system').catch(() => null);
+	const systems: InstalledSystem[] = [];
+	for (const line of list.split('\n')) {
+		const match = /^([* ])\s+(\d+)\s+(\S+)\s+(\/nix\/store\/\S+)$/.exec(line);
+		if (match == null) {
+			continue;
+		}
+		const number = parseInt(match[2], 10);
+		const installed = await lstat(`${systemProfile}-${number}-link`)
+			.then((stat) => stat.mtime.toISOString())
+			.catch(() => null);
+		systems.push({
+			number,
+			version: match[3],
+			path: match[4],
+			installed,
+			running: match[4] === running,
+			nextBoot: match[1] === '*',
+		});
+	}
+	return systems;
+};
+
 export const nixos: Platform = {
 	name: 'nixos',
 	setHostname: async (hostname) => {
@@ -265,6 +301,13 @@ export const nixos: Platform = {
 			),
 		apply: async () => await runUnit('ratos-update@apply.service', 'update the system'),
 		rollback: async () => await runUnit('ratos-update@rollback.service', 'go back to the previous system'),
+		systems: async () => parseSystemList((await run('ratos-update', ['list'])).stdout),
+		select: async (number) => {
+			if (!Number.isSafeInteger(number) || number < 1) {
+				throw new Error(`${number} is not the number of a system`);
+			}
+			return await runUnit(`ratos-update@select-${number}.service`, `select system ${number}`);
+		},
 	},
 	linksExtensionsAtRuntime: false,
 };

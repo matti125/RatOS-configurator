@@ -32,6 +32,7 @@ const requireSystemUpdate = () => {
 	return {
 		apply: async () => await systemUpdate.apply().catch(asServerError),
 		rollback: async () => await systemUpdate.rollback().catch(asServerError),
+		select: async (number: number) => await systemUpdate.select(number).catch(asServerError),
 	};
 };
 
@@ -112,6 +113,7 @@ export const appRouter = router({
 		};
 	}),
 	// Updating the system as a whole, on platforms that do that (see server/platform).
+	systemUpdateSupported: publicProcedure.query(() => getPlatform().systemUpdate != null),
 	systemUpdateStatus: publicProcedure.query(async () => {
 		const systemUpdate = getPlatform().systemUpdate;
 		if (systemUpdate == null) {
@@ -120,11 +122,15 @@ export const appRouter = router({
 		return {
 			supported: true as const,
 			status: await systemUpdate.status(),
+			systems: await systemUpdate.systems(),
 			updateAvailable: await systemUpdate.isUpdateAvailable(),
 		};
 	}),
 	systemUpdateApply: publicProcedure.mutation(async () => (await requireSystemUpdate().apply()).stdout),
 	systemUpdateRollback: publicProcedure.mutation(async () => (await requireSystemUpdate().rollback()).stdout),
+	systemUpdateSelect: publicProcedure
+		.input(z.object({ number: z.number().int().positive() }))
+		.mutation(async ({ input }) => (await requireSystemUpdate().select(input.number)).stdout),
 	debugFileList: publicProcedure.query(async () => {
 		return await getDebugZipFiles();
 	}),

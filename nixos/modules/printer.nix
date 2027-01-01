@@ -149,8 +149,8 @@ in
         ];
       };
       # As in RatOS's moonraker.conf. Its update_manager sections are left
-      # out: software changes with the system here (modules/common.nix sets
-      # up the update manager for that), not part by part.
+      # out, and with them the update manager: software changes with the
+      # system here (modules/common.nix), not part by part.
       file_manager.enable_object_processing = false;
       announcements.subscriptions = [
         "RatOS"
@@ -191,6 +191,10 @@ in
     # RatOS's configuration, read-only, where printer.cfg includes it from.
     "L+ ${dataDir}/config/RatOS - - - - ${ratosConfiguration}"
     "L+ ${home}/.ratos.env.system - - - - ${ratosEnv}"
+    # A link in Mainsail's sidebar to the configurator's System page. Copied
+    # only if there is none, so a user's own links stay.
+    "d ${dataDir}/config/.theme 0775 ${user} ${group} -"
+    "C ${dataDir}/config/.theme/navi.json 0664 ${user} ${group} - ${../pkgs/moonraker/navi.json}"
   ];
 
   services.udev.packages = [ ratosUdevRules ];

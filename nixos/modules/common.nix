@@ -220,18 +220,16 @@ in
     # start units through Moonraker's polkit rule).
     # The configurator reads the status itself and starts the units below.
     systemd.services.ratos-configurator.path = [ ratosUpdate ];
-    # Moonraker's update manager lists the system as "RatOS", with the
-    # installed and the offered version, and runs `ratos-update apply` for it
-    # (pkgs/moonraker).
+    # Moonraker's update manager is left out: it has nothing to update here.
+    # A component (pkgs/moonraker/ratos_system.py) tells clients when the
+    # cache offers another system, with a link to the configurator's System
+    # page, where updating and going back happen.
     services.moonraker.package = pkgs.moonraker.overrideAttrs (old: {
-      patches = (old.patches or [ ]) ++ [ ../pkgs/moonraker/ratos-system-updates.patch ];
+      postPatch = (old.postPatch or "") + ''
+        cp ${../pkgs/moonraker/ratos_system.py} moonraker/components/ratos_system.py
+      '';
     });
-    services.moonraker.settings.update_manager = {
-      # The patched Moonraker lists the system as one entry, "RatOS", and
-      # leaves out its package updater, so that one needs no settings.
-      # Ask the cache once a day, at night, whether there is another system.
-      enable_auto_refresh = config.ratos.binaryCache.url != null;
-    };
+    services.moonraker.settings.ratos_system = { };
     systemd.services.moonraker.path = [
       ratosUpdate
       pkgs.bash # commands are run through a shell

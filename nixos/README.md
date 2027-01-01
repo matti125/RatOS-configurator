@@ -333,7 +333,7 @@ loader, no Wi-Fi, no Avahi), not on a board.
 - **Binary cache** (`build.sh cache [pi5 pi4]`): copies each system with
   everything it needs into `out/cache`, signed with the key in
   `NIX_CACHE_KEY_FILE`, and writes `out/cache/system-<board>` naming the
-  system and `system-<board>.version` with its version. The directory is static files for any web server (2.1 GB for one
+  system. The directory is static files for any web server (2.1 GB for one
   board). A printer uses it when `nixos/binary-cache.json` (`{ "url": …,
   "publicKey": … }`, not in git) exists at build time; it sets
   `ratos.binaryCache`. Where the cache is hosted and who holds the signing
@@ -376,19 +376,26 @@ loader, no Wi-Fi, no Avahi), not on a board.
   - After an update the three newest generations are kept and what only
     older ones needed is removed (on the Pi 5: seven generations and 11 GB
     became three and 5.4 GB). The running system is never removed.
-  - Moonraker's update manager lists the system as one entry, "RatOS"
-    (`pkgs/moonraker`, a patch that adds an updater for it and leaves out
-    the package updater). `ratos-update versions` gives it the installed and
-    the offered version as `<release>-<time of the source>.<commit>`, a
-    form clients can compare; the offered one comes from
-    `system-<board>.version` in the cache, which `build.sh cache` writes.
-    Updating runs `ratos-update apply`. Mainsail shows its update panel only
-    when there is such an entry with a known version: Klipper and Moonraker
-    are not checkouts here and count for nothing. Tested on the Pi 5 in
-    Mainsail: the entry showed installed > offered with an Update button,
-    the update ran and printed its output, and the entry then showed the
-    new version. Mainsail asks for confirmation with its text about web
-    clients, and still draws an empty "System" row.
+  - Moonraker's update manager is left out on NixOS: nothing in it can be
+    updated, and Mainsail hides its update panel without it. Instead a
+    Moonraker component (`pkgs/moonraker/ratos_system.py`) asks
+    `ratos-update check` every six hours and raises an announcement,
+    "RatOS update available", that links to the configurator's System page;
+    `ratos-update` has it look again after every change, so the notice goes
+    away once the update is installed. Mainsail's sidebar gets a "System
+    Updates" link to the same page (`.theme/navi.json` in the config folder,
+    copied only if there is none). Tested on the Pi 5 with a local cache:
+    the announcement appeared when the cache offered a system and was gone
+    after the update, Moonraker serves the link file and has no warnings.
+    Not looked at in Mainsail itself.
+  - The configurator has a "System" page (`/configure/system`, only on
+    NixOS): the kept systems with the running one and the one that starts
+    on restart marked, and buttons to install an update, go back to any
+    kept system (`ratos-update select-N`) and restart. It stays reachable
+    on a printer that is not set up. Tested on the Pi 5: selected an
+    earlier system, restarted into it from the page, then returned to the
+    newest one; installed an offered system through the page's API and
+    restarted into it.
   - Run by the printer's user, `ratos-update apply` and `rollback` start
     their service and print its output, so neither needs `sudo`.
 - **Copying a system by hand**, without a cache: `build.sh system pi5` builds

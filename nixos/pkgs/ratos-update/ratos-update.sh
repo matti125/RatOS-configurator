@@ -6,9 +6,8 @@
 #                            boots next; it takes effect on reboot
 #                            (--allow-older: also take an older system)
 #   ratos-update rollback    make the previous system the one that boots next
+#   ratos-update select-N    make system N of the list the one that boots next
 #   ratos-update list        the systems kept on this printer
-#   ratos-update versions    the installed and the offered version, in a form
-#                            that programs can compare (for Moonraker)
 #
 # A system is one store path holding everything: kernel, Kalico, MCU firmware,
 # the configurator, the RatOS configuration. The cache (`nixos/build.sh cache`)
@@ -37,7 +36,7 @@ cache=@cache@
 profile=/nix/var/nix/profiles/system
 keep=3
 
-usage() { sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '3,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 # Goes on as root, or hands the action to its service and exits with its result.
 need_root() {
 	[ "$(id -u)" -eq 0 ] && return 0
@@ -78,37 +77,10 @@ offered() {
 	echo "$path"
 }
 
-# A version that programs can compare as a semantic version:
-# <release>-<time of the source, UTC>.<commit>[.dirty]. The time comes first
-# because it is what decides whether a system is newer (see apply).
-comparable() {
-	local version=$1 date=$2 release stamp=0 commit out
-	# The tag may carry a prefix, as in source/v2.1.3-38-g0123abc.
-	release=$(sed -n 's/^\([^0-9]*[/]\)\{0,1\}v\{0,1\}\([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\2/p' <<< "$version")
-	[ "$date" -gt 0 ] && stamp=$(date --utc --date "@$date" +%Y%m%d%H%M)
-	commit=$(grep --only-matching 'g[0-9a-f]\{7,\}' <<< "$version" | head -n 1 || true)
-	out="${release:-0.0.0}-$stamp${commit:+.$commit}"
-	[[ "$version" == *-dirty ]] && out+=.dirty
-	echo "$out"
-}
-
-# Prints the comparable version of the system the cache offers, given the
-# comparable version and the source date of the installed one. The cache
-# says which version it offers in a file of its own, which is not signed
-# either; it decides only what is shown, never what is installed.
-offered_comparable() {
-	local installed=$1 installed_date=$2 info version
-	info=$(curl --fail --silent --location --max-time 30 "$cache/system-$machine.version" 2> /dev/null || true)
-	local pattern='^([A-Za-z0-9._+/-]{1,80}) ([0-9]{1,12})$'
-	if [[ "$info" =~ $pattern ]]; then
-		version=$(comparable "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")
-	else
-		# A cache that does not say: something later than what is installed.
-		version=$(comparable "unknown" "$((installed_date + 60))")
-	fi
-	# Another system built from the same source, with other settings.
-	[ "$version" = "$installed" ] && version+=.rebuilt
-	echo "$version"
+# Has Moonraker look again at once, so that its notice about an offered
+# system follows what was just done here.
+tell_moonraker() {
+	curl --silent --max-time 10 --request POST http://127.0.0.1:7125/server/ratos_system/check > /dev/null 2>&1 || true
 }
 
 activate_for_next_boot() {
@@ -160,6 +132,7 @@ apply)
 	nix-env --profile "$profile" --delete-generations "+$keep" || true
 	"$path/bin/switch-to-configuration" boot > /dev/null || true
 	nix-store --gc > /dev/null 2>&1 || echo "Could not remove old files; the update itself is done."
+	tell_moonraker
 	echo "Updated to $(version_of "$path"). Reboot to start it."
 	;;
 rollback)
@@ -172,7 +145,21 @@ rollback)
 		exit 1
 	fi
 	"$after/bin/switch-to-configuration" boot
+	tell_moonraker
 	echo "Went back to $(version_of "$after"). Reboot to start it."
+	;;
+select-*)
+	need_root "$@"
+	number=${1#select-}
+	if ! [[ "$number" =~ ^[0-9]+$ ]] || [ ! -e "$profile-$number-link" ]; then
+		echo "There is no system $number on this printer. See: ratos-update list"
+		exit 1
+	fi
+	nix-env --profile "$profile" --switch-generation "$number"
+	after=$(readlink -f "$profile")
+	"$after/bin/switch-to-configuration" boot
+	tell_moonraker
+	echo "System $number ($(version_of "$after")) starts on the next boot."
 	;;
 list)
 	current=$(readlink "$profile")
@@ -183,18 +170,6 @@ list)
 		number=${link##*system-}
 		echo "$mark ${number%-link}  $(version_of "$link")  $(readlink -f "$link")"
 	done
-	;;
-versions)
-	next=$(readlink -f "$profile")
-	date=$(source_date_of "$next")
-	installed=$(comparable "$(version_of "$next")" "$date")
-	echo "installed $installed"
-	[ "${2:-}" = "--installed" ] && exit 0
-	if path=$(offered 2> /dev/null) && [ "$path" != "$next" ]; then
-		echo "offered $(offered_comparable "$installed" "$date")"
-	else
-		echo "offered $installed"
-	fi
 	;;
 *) usage ;;
 esac

@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { getPlatform, PlatformUnsupportedError } from '@/server/platform';
-import { flashRequest, nmcliAddWifiArgs, parseNmcliWifiList, splitNmcliLine } from '@/server/platform/nixos';
+import {
+	flashRequest,
+	nmcliAddWifiArgs,
+	parseNmcliWifiList,
+	parseSystemList,
+	splitNmcliLine,
+} from '@/server/platform/nixos';
 import {
 	copyPrebuiltFirmware,
 	NoPrebuiltFirmwareError,
@@ -12,6 +18,24 @@ import path from 'path';
 import { parseMcuVersion } from '@/server/routers/mcu';
 
 describe('platform', () => {
+	test('reads the list of kept systems', async () => {
+		const systems = await parseSystemList(
+			[
+				'  12  source/v2.1.3-37-g577521dc3-dirty  /nix/store/y5ygnx919jvpxmsgwjwp0waaygqxg7zf-nixos-system',
+				'* 13  source/v2.1.3-38-gcb809ed81  /nix/store/jcm17m2y04rw91zndk8z8gppdh41vndv-nixos-system',
+				'something else',
+				'',
+			].join('\n'),
+		);
+		expect(systems.map((s) => [s.number, s.version, s.nextBoot])).toEqual([
+			[12, 'source/v2.1.3-37-g577521dc3-dirty', false],
+			[13, 'source/v2.1.3-38-gcb809ed81', true],
+		]);
+		expect(systems[1].path).toBe('/nix/store/jcm17m2y04rw91zndk8z8gppdh41vndv-nixos-system');
+		// Neither the running system nor the profile exists where the tests run.
+		expect(systems.every((s) => !s.running && s.installed == null)).toBe(true);
+	});
+
 	const original = process.env.RATOS_PLATFORM;
 	afterEach(() => {
 		if (original == null) {
