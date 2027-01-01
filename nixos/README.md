@@ -77,14 +77,14 @@ credentials for a network of yours are. Three ways onto a network:
   It is on 2.4 GHz, channel 6, with WPA2 only: the Pi's Wi-Fi chip cannot
   serve WPA3 as an access point, and 5 GHz would need a Wi-Fi country, which
   an image cannot assume.
-  Checked on a Pi 5: the hotspot opens after a restart and the wizard's scan
-  lists the networks around. A Mac joined it, got an address and loaded the
-  configurator, but only with the hotspot moved to 5 GHz by hand. On 2.4 GHz
-  no join succeeded on that Pi, with or without a password. The Pi booted
-  from a drive on a USB 3 port, which is known to disturb 2.4 GHz reception
-  beside it; whether that was the cause is not checked. Also not checked:
-  that a saved network is joined instead of the hotspot opening, and the
-  `pi` password on a freshly written image.
+  Checked on a Pi 5 booted from a freshly written SD card: the hotspot opens
+  by itself, a Mac joined it with the password, got an address and loaded
+  the configurator, and the wizard's scan lists the networks around.
+  A drive on one of the Pi's USB 3 ports can block it: with the Pi booted
+  from such a drive no device could join on 2.4 GHz, with or without a
+  password, while the same hotspot moved to 5 GHz by hand worked. Not
+  checked: that a saved network is joined instead of the hotspot opening,
+  and logging in with the `pi` password.
 - **Ethernet.**
 - **A file on the card:** after flashing put a NetworkManager keyfile named
   `wifi.nmconnection` on the FAT partition (`FIRMWARE`). It is moved into
