@@ -154,6 +154,8 @@ if [ -n "$CACHE" ]; then
     nix copy --to "file:///out/cache?compression=zstd&secret-key=/run/ratos/cache-key" "$path"
     # What `ratos-update` on a printer reads to learn the current system.
     echo "$path" > "/out/cache/system-$m"
+    # Its version and the time of its source, for showing what is offered.
+    echo "$(cat "$path/ratos-version") $(cat "$path/ratos-source-date")" > "/out/cache/system-$m.version"
   done
   chown -R "$HOST_UID:$HOST_GID" /out/cache 2>/dev/null || true
   echo "public key: $(nix key convert-secret-to-public < /run/ratos/cache-key)"

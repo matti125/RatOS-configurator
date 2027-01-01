@@ -333,7 +333,7 @@ loader, no Wi-Fi, no Avahi), not on a board.
 - **Binary cache** (`build.sh cache [pi5 pi4]`): copies each system with
   everything it needs into `out/cache`, signed with the key in
   `NIX_CACHE_KEY_FILE`, and writes `out/cache/system-<board>` naming the
-  system. The directory is static files for any web server (2.1 GB for one
+  system and `system-<board>.version` with its version. The directory is static files for any web server (2.1 GB for one
   board). A printer uses it when `nixos/binary-cache.json` (`{ "url": …,
   "publicKey": … }`, not in git) exists at build time; it sets
   `ratos.binaryCache`. Where the cache is hosted and who holds the signing
@@ -376,13 +376,19 @@ loader, no Wi-Fi, no Avahi), not on a board.
   - After an update the three newest generations are kept and what only
     older ones needed is removed (on the Pi 5: seven generations and 11 GB
     became three and 5.4 GB). The running system is never removed.
-  - Moonraker's update manager offers it as its "System" update
-    (`pkgs/moonraker`, a patch that adds a provider next to the apt one):
-    refreshing asks `ratos-update check`, the offered system is listed as
-    the one package, and updating runs `ratos-update apply`. Tested on the
-    Pi 5 through Moonraker's API (refresh found the system, update applied
-    it, no warnings left in Moonraker); not looked at in Mainsail. Klipper
-    and Moonraker have empty entries there, since they are not checkouts.
+  - Moonraker's update manager lists the system as one entry, "RatOS"
+    (`pkgs/moonraker`, a patch that adds an updater for it and leaves out
+    the package updater). `ratos-update versions` gives it the installed and
+    the offered version as `<release>-<time of the source>.<commit>`, a
+    form clients can compare; the offered one comes from
+    `system-<board>.version` in the cache, which `build.sh cache` writes.
+    Updating runs `ratos-update apply`. Mainsail shows its update panel only
+    when there is such an entry with a known version: Klipper and Moonraker
+    are not checkouts here and count for nothing. Tested on the Pi 5 in
+    Mainsail: the entry showed installed > offered with an Update button,
+    the update ran and printed its output, and the entry then showed the
+    new version. Mainsail asks for confirmation with its text about web
+    clients, and still draws an empty "System" row.
   - Run by the printer's user, `ratos-update apply` and `rollback` start
     their service and print its output, so neither needs `sudo`.
 - **Copying a system by hand**, without a cache: `build.sh system pi5` builds

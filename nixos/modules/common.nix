@@ -220,23 +220,21 @@ in
     # start units through Moonraker's polkit rule).
     # The configurator reads the status itself and starts the units below.
     systemd.services.ratos-configurator.path = [ ratosUpdate ];
-    # Moonraker's update manager shows the offered system as its "System"
-    # update and runs `ratos-update apply` for it (pkgs/moonraker).
+    # Moonraker's update manager lists the system as "RatOS", with the
+    # installed and the offered version, and runs `ratos-update apply` for it
+    # (pkgs/moonraker).
     services.moonraker.package = pkgs.moonraker.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [ ../pkgs/moonraker/ratos-system-updates.patch ];
     });
     services.moonraker.settings.update_manager = {
-      # System updates are on by Moonraker's default. Naming the option here
-      # would only make the NixOS module warn that NixOS has none.
-      # There is no PackageKit; looking for it leaves warnings about its
-      # permissions in every client.
-      enable_packagekit = false;
+      # The patched Moonraker lists the system as one entry, "RatOS", and
+      # leaves out its package updater, so that one needs no settings.
       # Ask the cache once a day, at night, whether there is another system.
       enable_auto_refresh = config.ratos.binaryCache.url != null;
     };
     systemd.services.moonraker.path = [
       ratosUpdate
-      pkgs.bash # the provider is detected with `sh -c`
+      pkgs.bash # commands are run through a shell
     ];
     systemd.services."ratos-update@" = {
       description = "RatOS system update (%i)";
