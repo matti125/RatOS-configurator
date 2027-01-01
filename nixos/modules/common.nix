@@ -106,14 +106,19 @@ in
         "video"
       ];
       openssh.authorizedKeys.keyFiles = lib.optional haveKeys keyFile;
+      # The same well-known login as the Raspberry Pi OS image, kept as it
+      # has been; it is insecure and is to be replaced. It is given only
+      # when the user is first created, so a password changed with `passwd`
+      # stays.
+      initialPassword = "raspberry";
     };
-    # `pi` has no password, so sudo cannot ask for one.
+    # As on the Raspberry Pi OS image, sudo does not ask `pi` for a password.
     security.sudo.wheelNeedsPassword = false;
 
     services.openssh = {
       enable = true;
       settings = {
-        PasswordAuthentication = false;
+        PasswordAuthentication = true;
         KbdInteractiveAuthentication = false;
         PermitRootLogin = "no";
       };
@@ -178,6 +183,95 @@ in
             /etc/NetworkManager/system-connections/wifi.nmconnection
           rm -f "$src"
         fi
+      '';
+    };
+
+    # The setup hotspot, as on the Raspberry Pi OS image: when the printer is
+    # not on a Wi-Fi network shortly after boot it opens the network "RatOS"
+    # (password "raspberry") and is reachable there at 192.168.50.1, so that
+    # the configurator's wizard can be given a Wi-Fi network. The name,
+    # password and address are the same well-known ones as before; this is
+    # insecure and is to be replaced.
+    networking.networkmanager.ensureProfiles.profiles.ratos-hotspot = {
+      connection = {
+        id = "ratos-hotspot";
+        type = "wifi";
+        # Started by ratos-hotspot.service, never by NetworkManager itself: it
+        # would not wait for a known network to show up first.
+        autoconnect = false;
+      };
+      wifi = {
+        mode = "ap";
+        ssid = "RatOS";
+        band = "bg";
+        channel = 6;
+      };
+      wifi-security = {
+        key-mgmt = "wpa-psk";
+        psk = "raspberry";
+        # WPA2 with AES only, and no WPA3. Left to itself NetworkManager
+        # also offers WPA3 (SAE), which the Pi's Wi-Fi chip cannot serve as
+        # an access point: a device that picks it, as Apple's do, fails to
+        # join. Turning off protected management frames (1) is what keeps
+        # WPA3 out.
+        proto = "rsn";
+        pairwise = "ccmp";
+        group = "ccmp";
+        pmf = 1;
+      };
+      ipv4 = {
+        # NetworkManager hands out addresses and answers DNS itself.
+        method = "shared";
+        address1 = "192.168.50.1/24";
+      };
+      ipv6.method = "disabled";
+    };
+    # Address assignment and name lookups for devices on the hotspot.
+    networking.firewall.interfaces."wl+" = {
+      allowedUDPPorts = [
+        53
+        67
+      ];
+      allowedTCPPorts = [ 53 ];
+    };
+    systemd.services.ratos-hotspot = {
+      description = "Open the RatOS setup hotspot when no Wi-Fi network is joined";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "NetworkManager.service"
+        "NetworkManager-ensure-profiles.service"
+      ];
+      wants = [ "NetworkManager.service" ];
+      path = [
+        pkgs.networkmanager
+        pkgs.gawk
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        device=""
+        for try in $(seq 1 15); do
+          device=$(nmcli -t -f DEVICE,TYPE device status | awk -F: '$2 == "wifi" { print $1; exit }')
+          [ -n "$device" ] && break
+          sleep 2
+        done
+        if [ -z "$device" ]; then
+          echo "No Wi-Fi device; no hotspot."
+          exit 0
+        fi
+        # Give a saved network time to be found and joined.
+        for try in $(seq 1 20); do
+          state=$(nmcli -t -f DEVICE,STATE device status | awk -F: -v d="$device" '$1 == d { print $2 }')
+          if [ "$state" = "connected" ]; then
+            echo "$device is on a Wi-Fi network; no hotspot."
+            exit 0
+          fi
+          sleep 2
+        done
+        echo "$device joined no network; opening the hotspot."
+        nmcli connection up ratos-hotspot ifname "$device"
       '';
     };
 

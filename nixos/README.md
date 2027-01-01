@@ -42,9 +42,13 @@ two builds from unchanged files gave different checksums, so compare systems by
 store path, not by image hash.
 Update with `nix flake update` inside the container when wanted.
 
-### SSH key
+### Login
 
-Login is by SSH key only, as user `pi` (no password, passwordless `sudo`).
+User `pi` logs in over SSH with the password `raspberry`, as on the
+Raspberry Pi OS image, or with an SSH key; `sudo` asks for no password. The
+password is well known and therefore insecure; it is kept as it has been
+until logins are reworked. It is set when the user is first created, so a
+password changed with `passwd` stays.
 `build.sh` reads the public key(s) from the file named by `SSH_PUBKEY_FILE`
 (default `~/.ssh/id_ed25519.pub`) and copies it into a staging copy of this
 directory inside the build container. The key never enters the working tree.
@@ -60,10 +64,32 @@ nobody can log in to.
 
 ### Wi-Fi
 
-NetworkManager and the Broadcom Wi-Fi firmware are in the image; no network
-credentials are. Use Ethernet, or after flashing put a NetworkManager keyfile
-named `wifi.nmconnection` on the FAT partition (`FIRMWARE`). It is moved into
-NetworkManager's connection store on boot. This import has not been tested.
+NetworkManager and the Broadcom Wi-Fi firmware are in the image; no
+credentials for a network of yours are. Three ways onto a network:
+
+- **The setup hotspot**, as on the Raspberry Pi OS image. If the printer has
+  joined no Wi-Fi network about 40 seconds after NetworkManager starts
+  (`ratos-hotspot.service`), it opens the network `RatOS` with the password
+  `raspberry` and is at `http://192.168.50.1/`. The configurator's wizard
+  then saves a Wi-Fi network and restarts the printer, which joins it. The
+  hotspot also opens when the printer is on Ethernet only. Its name and
+  password are well known and therefore insecure; kept as they have been.
+  It is on 2.4 GHz, channel 6, with WPA2 only: the Pi's Wi-Fi chip cannot
+  serve WPA3 as an access point, and 5 GHz would need a Wi-Fi country, which
+  an image cannot assume.
+  Checked on a Pi 5: the hotspot opens after a restart and the wizard's scan
+  lists the networks around. A Mac joined it, got an address and loaded the
+  configurator, but only with the hotspot moved to 5 GHz by hand. On 2.4 GHz
+  no join succeeded on that Pi, with or without a password. The Pi booted
+  from a drive on a USB 3 port, which is known to disturb 2.4 GHz reception
+  beside it; whether that was the cause is not checked. Also not checked:
+  that a saved network is joined instead of the hotspot opening, and the
+  `pi` password on a freshly written image.
+- **Ethernet.**
+- **A file on the card:** after flashing put a NetworkManager keyfile named
+  `wifi.nmconnection` on the FAT partition (`FIRMWARE`). It is moved into
+  NetworkManager's connection store on boot. This import has not been
+  tested.
 
 ### After boot
 
@@ -467,7 +493,8 @@ loader, no Wi-Fi, no Avahi), not on a board.
 - **Not present at all:** the `ratos` CLI and update hooks, the camera stack,
   KlipperScreen, timelapse, log rotation as RatOS sets it up, swap.
 - **Test-rig settings** that must be revisited before anything is released:
-  passwordless `sudo`, serial console enabled.
+  the well-known `pi` password and hotspot password, passwordless `sudo`,
+  serial console enabled.
 
 ### Build environment
 

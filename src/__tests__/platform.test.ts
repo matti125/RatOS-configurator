@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { getPlatform, PlatformUnsupportedError } from '@/server/platform';
 import {
 	flashRequest,
+	isJoinedToWifi,
 	nmcliAddWifiArgs,
 	parseNmcliWifiList,
 	parseSystemList,
@@ -34,6 +35,13 @@ describe('platform', () => {
 		expect(systems[1].path).toBe('/nix/store/jcm17m2y04rw91zndk8z8gppdh41vndv-nixos-system');
 		// Neither the running system nor the profile exists where the tests run.
 		expect(systems.every((s) => !s.running && s.installed == null && s.sourceDate == null)).toBe(true);
+	});
+
+	test('does not take hosting the setup hotspot for being on a wifi network', () => {
+		expect(isJoinedToWifi(['wld0', 'connected', 'ratos-wifi'], 'wld0')).toBe(true);
+		expect(isJoinedToWifi(['wld0', 'connected', 'ratos-hotspot'], 'wld0')).toBe(false);
+		expect(isJoinedToWifi(['wld0', 'disconnected', ''], 'wld0')).toBe(false);
+		expect(isJoinedToWifi(['end0', 'connected', 'Wired connection 1'], 'wld0')).toBe(false);
 	});
 
 	const original = process.env.RATOS_PLATFORM;

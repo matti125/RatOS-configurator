@@ -80,6 +80,11 @@ const runUnit = async (unit: string, what: string): Promise<ScriptResult> => {
 
 /** The name of the one wifi connection the configurator manages, as on the Raspberry Pi OS image. */
 export const WIFI_CONNECTION_NAME = 'ratos-wifi';
+/** NetworkManager's name for the setup hotspot the system opens when it is on no wifi network. */
+export const HOTSPOT_CONNECTION_NAME = 'ratos-hotspot';
+/** Whether a line of `nmcli -t -f DEVICE,STATE,CONNECTION device status` says the device has joined a network. */
+export const isJoinedToWifi = (fields: string[], interfaceName: string): boolean =>
+	fields[0] === interfaceName && fields[1] === 'connected' && fields[2] !== HOTSPOT_CONNECTION_NAME;
 
 /**
  * Splits a line of `nmcli -t` output. Fields are separated by ':', and a ':' or '\' inside a field
@@ -250,11 +255,12 @@ export const nixos: Platform = {
 	},
 	isConnectedToWifi: async (interfaceName) => {
 		try {
-			const { stdout } = await run('nmcli', ['-t', '-f', 'DEVICE,STATE', 'device', 'status']);
+			// Hosting the setup hotspot also counts as "connected" to NetworkManager.
+			const { stdout } = await run('nmcli', ['-t', '-f', 'DEVICE,STATE,CONNECTION', 'device', 'status']);
 			return stdout
 				.split('\n')
 				.map(splitNmcliLine)
-				.some(([device, state]) => device === interfaceName && state === 'connected');
+				.some((fields) => isJoinedToWifi(fields, interfaceName));
 		} catch (e) {
 			return false;
 		}
