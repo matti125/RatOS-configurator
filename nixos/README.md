@@ -74,6 +74,9 @@ credentials for a network of yours are. Three ways onto a network:
   then saves a Wi-Fi network and restarts the printer, which joins it. The
   hotspot also opens when the printer is on Ethernet only. Its name and
   password are well known and therefore insecure; kept as they have been.
+  The hotspot reaches the printer only: the printer forwards nothing between
+  it and its other networks, and gives the hotspot's devices an address but
+  no router and no name server.
   It is on 2.4 GHz, channel 6, with WPA2 only: the Pi's Wi-Fi chip cannot
   serve WPA3 as an access point, and 5 GHz would need a Wi-Fi country, which
   an image cannot assume.

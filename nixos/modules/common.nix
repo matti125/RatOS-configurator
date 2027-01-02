@@ -220,19 +220,48 @@ in
         pmf = 1;
       };
       ipv4 = {
-        # NetworkManager hands out addresses and answers DNS itself.
-        method = "shared";
+        # A fixed address and nothing more. NetworkManager's "shared" method
+        # would also route and translate the hotspot's devices onto the
+        # printer's other networks; the hotspot is for reaching the printer
+        # only.
+        method = "manual";
         address1 = "192.168.50.1/24";
+        never-default = true;
       };
       ipv6.method = "disabled";
     };
-    # Address assignment and name lookups for devices on the hotspot.
-    networking.firewall.interfaces."wl+" = {
-      allowedUDPPorts = [
-        53
-        67
-      ];
-      allowedTCPPorts = [ 53 ];
+    # The printer is not a router: nothing passes between the hotspot and the
+    # wired network, in either direction.
+    boot.kernel.sysctl = {
+      "net.ipv4.ip_forward" = 0;
+      "net.ipv6.conf.all.forwarding" = 0;
+    };
+    # Address assignment for devices on the hotspot.
+    networking.firewall.interfaces."wl+".allowedUDPPorts = [ 67 ];
+    # Hands out addresses on the hotspot, and only while it is open: started
+    # by ratos-hotspot.service for the hotspot's device. Devices are given no
+    # router and no name server, so they keep using their other connection
+    # for everything but the printer.
+    systemd.services."ratos-hotspot-dhcp@" = {
+      description = "Address assignment on the RatOS setup hotspot (%i)";
+      bindsTo = [ "sys-subsystem-net-devices-%i.device" ];
+      after = [ "sys-subsystem-net-devices-%i.device" ];
+      serviceConfig = {
+        ExecStart = lib.concatStringsSep " " [
+          "${pkgs.dnsmasq}/bin/dnsmasq"
+          "--keep-in-foreground"
+          "--conf-file=/dev/null"
+          "--port=0"
+          "--interface=%i"
+          "--bind-interfaces"
+          "--dhcp-range=192.168.50.150,192.168.50.200,255.255.255.0,12h"
+          "--dhcp-option=3"
+          "--dhcp-option=6"
+          "--dhcp-leasefile=/run/ratos-hotspot-dhcp-%i.leases"
+          "--pid-file="
+        ];
+        Restart = "on-failure";
+      };
     };
     systemd.services.ratos-hotspot = {
       description = "Open the RatOS setup hotspot when no Wi-Fi network is joined";
@@ -272,6 +301,7 @@ in
         done
         echo "$device joined no network; opening the hotspot."
         nmcli connection up ratos-hotspot ifname "$device"
+        systemctl start "ratos-hotspot-dhcp@$device.service"
       '';
     };
 
