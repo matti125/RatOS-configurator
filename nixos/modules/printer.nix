@@ -61,7 +61,11 @@ let
   ratosUdevRules = pkgs.runCommand "ratos-udev-rules" { } ''
     mkdir -p $out/lib/udev/rules.d
     cp ${ratosConfiguratorSrc}/scripts/ratos.rules $out/lib/udev/rules.d/97-ratos.rules
-    cp ${ratosConfiguratorSrc}/scripts/vaoc.rules $out/lib/udev/rules.d/97-vaoc.rules
+    # The camera's link is given on "add" only, and udev drops a link that a
+    # later event for the device does not give again. Here such an event comes
+    # during boot, so give the link on every event but removal.
+    sed -e 's|ACTION=="add"|ACTION!="remove"|' ${ratosConfiguratorSrc}/scripts/vaoc.rules \
+      > $out/lib/udev/rules.d/97-vaoc.rules
     for rules in ${ratosConfiguration}/boards/*/*.rules; do
       # The board rules run a script from the configuration; point them at
       # the store instead of at the link in the user's config directory.
