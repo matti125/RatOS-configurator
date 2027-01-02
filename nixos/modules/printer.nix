@@ -33,6 +33,28 @@ let
     src = ratosConfigurationSrc;
   };
 
+  # RatOS's Mainsail theme, as the Raspberry Pi OS image clones it into
+  # config/.theme: colours, logo, default settings and the sidebar links to
+  # the configurator, VAOC and realtime analysis. The link to the
+  # configurator's System page is added to its list.
+  ratosTheme =
+    pkgs.runCommand "ratos-theme"
+      {
+        nativeBuildInputs = [ pkgs.jq ];
+        src = pkgs.fetchFromGitHub {
+          owner = "Rat-OS";
+          repo = "RatOS-theme";
+          # branch v2.1.x
+          rev = "24d128dd01e410ff2c64cc44c690ad288a7cc636";
+          hash = "sha256-15M0XwB69zQZxeqBqJYm/OFM031lGNkjHSryg/C1X+Q=";
+        };
+      }
+      ''
+        cp -r $src $out
+        chmod -R u+w $out
+        jq -s add $src/navi.json ${../pkgs/moonraker/navi.json} > $out/navi.json
+      '';
+
   # RatOS's udev rules: /dev/RatOS/<serial> for every Klipper board, the VAOC
   # camera, and one rule file per supported board giving it a stable name.
   # On the Raspberry Pi OS image they are linked into /etc/udev/rules.d.
@@ -191,10 +213,8 @@ in
     # RatOS's configuration, read-only, where printer.cfg includes it from.
     "L+ ${dataDir}/config/RatOS - - - - ${ratosConfiguration}"
     "L+ ${home}/.ratos.env.system - - - - ${ratosEnv}"
-    # A link in Mainsail's sidebar to the configurator's System page. Copied
-    # only if there is none, so a user's own links stay.
-    "d ${dataDir}/config/.theme 0775 ${user} ${group} -"
-    "C ${dataDir}/config/.theme/navi.json 0664 ${user} ${group} - ${../pkgs/moonraker/navi.json}"
+    # RatOS's Mainsail theme with its sidebar links, read-only like RatOS/.
+    "L+ ${dataDir}/config/.theme - - - - ${ratosTheme}"
   ];
 
   services.udev.packages = [ ratosUdevRules ];
