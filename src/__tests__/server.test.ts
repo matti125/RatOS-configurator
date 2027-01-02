@@ -695,7 +695,39 @@ describe('server', async () => {
 							}
 						});
 				});
-				test.runIf(res.fileName === 'printer.cfg').concurrent('contains position_min/max/endstop for x/y', async () => {
+				test
+					.runIf(res.fileName === 'printer.cfg')
+					.concurrent('only shows stepper and macro defaults as comments', async () => {
+						// These are defined in RatOS.cfg. A real copy in printer.cfg would keep the first wizard run's
+						// values for good; heater PID values are the exception, SAVE_CONFIG can only replace them there.
+						const stepperOptions = /^(dir_pin|rotation_distance|homing_speed|position_(min|max|endstop)|safe_distance)/;
+						const offending: string[] = [];
+						const seen = new Set<string>();
+						let section = '';
+						let firstOccurrence = false;
+						splitRes.forEach((l) => {
+							const header = l.match(/^\[(.+)\]/);
+							if (header) {
+								section = header[1];
+								// A template may add sections of its own further down; only the generated ones are checked.
+								firstOccurrence = !seen.has(section);
+								seen.add(section);
+								return;
+							}
+							if (!firstOccurrence) return;
+							const isStepper = /^(stepper_|extruder|dual_carriage)/.test(section);
+							if (
+								(isStepper && stepperOptions.test(l)) ||
+								(section === 'gcode_macro RatOS' && l.startsWith('variable_'))
+							) {
+								offending.push(`[${section}] ${l}`);
+							}
+						});
+						expect(offending).toEqual([]);
+						expect(splitRes.some((l) => l.startsWith('#dir_pin:'))).toBeTruthy();
+						expect(splitRes.some((l) => l.startsWith('pid_kp:') || l.startsWith('pid_Kp:'))).toBeTruthy();
+					});
+				test.runIf(res.fileName === 'RatOS.cfg').concurrent('contains position_min/max/endstop for x/y', async () => {
 					const xSections: number[] = [];
 					const ySections: number[] = [];
 					splitRes.forEach((l, i) => {
@@ -854,7 +886,39 @@ describe('server', async () => {
 							}
 						});
 				});
-				test.runIf(res.fileName === 'printer.cfg').concurrent('contains position_min/max/endstop for x/y', async () => {
+				test
+					.runIf(res.fileName === 'printer.cfg')
+					.concurrent('only shows stepper and macro defaults as comments', async () => {
+						// These are defined in RatOS.cfg. A real copy in printer.cfg would keep the first wizard run's
+						// values for good; heater PID values are the exception, SAVE_CONFIG can only replace them there.
+						const stepperOptions = /^(dir_pin|rotation_distance|homing_speed|position_(min|max|endstop)|safe_distance)/;
+						const offending: string[] = [];
+						const seen = new Set<string>();
+						let section = '';
+						let firstOccurrence = false;
+						splitRes.forEach((l) => {
+							const header = l.match(/^\[(.+)\]/);
+							if (header) {
+								section = header[1];
+								// A template may add sections of its own further down; only the generated ones are checked.
+								firstOccurrence = !seen.has(section);
+								seen.add(section);
+								return;
+							}
+							if (!firstOccurrence) return;
+							const isStepper = /^(stepper_|extruder|dual_carriage)/.test(section);
+							if (
+								(isStepper && stepperOptions.test(l)) ||
+								(section === 'gcode_macro RatOS' && l.startsWith('variable_'))
+							) {
+								offending.push(`[${section}] ${l}`);
+							}
+						});
+						expect(offending).toEqual([]);
+						expect(splitRes.some((l) => l.startsWith('#dir_pin:'))).toBeTruthy();
+						expect(splitRes.some((l) => l.startsWith('pid_kp:') || l.startsWith('pid_Kp:'))).toBeTruthy();
+					});
+				test.runIf(res.fileName === 'RatOS.cfg').concurrent('contains position_min/max/endstop for x/y', async () => {
 					const xSections: number[] = [];
 					const ySections: number[] = [];
 					splitRes.forEach((l, i) => {

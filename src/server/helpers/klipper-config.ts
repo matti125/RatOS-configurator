@@ -39,16 +39,26 @@ import {
 import { renderTemplateAsync } from '@/templates/template-api';
 
 type WritableFiles = { fileName: string; content: string; overwrite: boolean; order?: number }[];
-type ExcludeStepperParameters<T extends string> = (T extends
-	| `position_${string}`
-	| `homing_speed${string}`
-	| `safe_distance${string}`
-	| `dir_pin${string}`
-	| `step_pin${string}`
-	| `enable_pin${string}`
-	| `rotation_distance${string}`
-	? 'controlled parameters are not allowed'
-	: T)[];
+/** Options RatOS renders itself in a stepper section; a template's additional lines may not set them. */
+const CONTROLLED_STEPPER_OPTIONS =
+	/^#?\s*(position_|homing_speed|safe_distance|dir_pin|step_pin|enable_pin|rotation_distance)/;
+
+/**
+ * What a printer template says about its steppers beyond what the hardware selection gives: default
+ * directions, axis limits and lines that must be real in printer.cfg (heater PID values, which SAVE_CONFIG
+ * can only replace there). Rendered twice: as defaults in RatOS.cfg and as commented examples in printer.cfg.
+ */
+export type UserStepperCustomization = {
+	[key in PrinterAxis]?: {
+		directionInverted: boolean;
+		rotationComment?: string;
+		additionalLines?: string[];
+	} & (key extends PrinterAxis.x | PrinterAxis.y | PrinterAxis.dual_carriage
+		? { limits: (bedMargin: { min: number; max: number }) => Limits }
+		: {}) &
+		(key extends PrinterAxis.z ? { limits: ExplicitObject<Omit<Limits, 'endstop'>> } : {}) &
+		(key extends PrinterAxis.dual_carriage ? { safeDistance: number } : {});
+};
 
 export const constructKlipperConfigUtils = async (config: PrinterConfiguration) => {
 	const toolboardDriverCount = config.toolheads.reduce(
@@ -239,18 +249,22 @@ export const constructKlipperConfigUtils = async (config: PrinterConfiguration) 
 			return th.getPinPrefix();
 		},
 		formatInlineComments(lines: string[], commentChar = '#') {
+			// The trailing comment of a line: the first comment character that isn't the line's first character,
+			// so that a commented-out option keeps its own explanation aligned with the others.
+			const trailingCommentIndex = (l: string) => {
+				const leading = l.length - l.trimStart().length;
+				const from = l.trimStart().startsWith(commentChar) ? leading + 1 : 0;
+				return l.indexOf(commentChar, from);
+			};
 			const longestLine = lines.reduce((prev, current) => {
-				return Math.max(prev, current.substring(0, current.indexOf(commentChar)).trim().length);
+				const index = trailingCommentIndex(current);
+				return index === -1 ? prev : Math.max(prev, current.substring(0, index).trim().length);
 			}, 0);
 			return lines.map((l) => {
-				let commentIndex = l.indexOf(commentChar);
-				const lastCommentIndex = l.lastIndexOf(commentChar);
-				if ((commentIndex === -1 || l.trim().startsWith(commentChar)) && lastCommentIndex === commentIndex) {
-					// No comment or comment is only at the start of the line, no need to format.
+				const commentIndex = trailingCommentIndex(l);
+				if (commentIndex === -1) {
+					// No trailing comment, no need to format.
 					return l;
-				}
-				if (commentIndex !== lastCommentIndex) {
-					commentIndex = l.indexOf(commentChar, commentIndex + 1);
 				}
 				const comment = l.substring(commentIndex);
 				const line = l.substring(0, commentIndex).trim();
@@ -566,85 +580,51 @@ export const constructKlipperConfigHelpers = async (
 			}
 			return section.join('\n') + '\n';
 		},
-		renderUserStepperSections<UserLine extends string>(customization: {
-			[key in PrinterAxis]?: {
-				directionInverted: boolean;
-				rotationComment?: string;
-				additionalLines?: ExcludeStepperParameters<UserLine>;
-			} & (key extends PrinterAxis.x | PrinterAxis.y | PrinterAxis.dual_carriage
-				? { limits: (bedMargin: { min: number; max: number }) => Limits }
-				: {}) &
-				(key extends PrinterAxis.z ? { limits: ExplicitObject<Omit<Limits, 'endstop'>> } : {}) &
-				(key extends PrinterAxis.dual_carriage ? { safeDistance: number } : {});
-		}) {
+		/**
+		 * The template's stepper defaults (direction, limits), for RatOS.cfg. They used to be real lines in
+		 * printer.cfg, where they kept the values of the first wizard run for good.
+		 */
+		renderStepperDefaults(customization: UserStepperCustomization) {
+			return config.rails.map((r) => this.renderUserStepperSection(r.axis, customization, 'defaults')).join('\n');
+		},
+		/**
+		 * The stepper sections of a fresh printer.cfg: the options a user may want to change, commented out and
+		 * showing the defaults, plus the template's additional lines as they are.
+		 */
+		renderUserStepperSections(customization: UserStepperCustomization) {
 			return utils
 				.formatInlineComments(
 					config.rails
-						.map((r) => {
-							const custom = customization[r.axis];
-							const { directionInverted, rotationComment, additionalLines } = custom ?? {};
-							const limits = custom != null && 'limits' in custom ? custom.limits : null;
-							const safeDistance = custom != null && 'safeDistance' in custom ? custom.safeDistance : undefined;
-							return this.renderUserStepperSection(
-								r.axis,
-								directionInverted,
-								limits,
-								safeDistance,
-								rotationComment,
-								additionalLines,
-							);
-						})
+						.map((r) => this.renderUserStepperSection(r.axis, customization, 'examples'))
 						.join('\n')
 						.split('\n'),
 				)
 				.join('\n');
 		},
-		renderUserStepperSection<T extends PrinterAxis | Zod.infer<typeof PrinterRail>, UserLine extends string>(
-			axis: T,
-			directionInverted: boolean = false,
-			limits: T extends PrinterAxis.x | PrinterAxis.y | PrinterAxis.dual_carriage
-				? (bedMargin: { min: number; max: number }) => Limits
-				: T extends PrinterAxis.z
-					? ExplicitObject<Omit<Limits, 'endstop'>>
-					: null,
-			safeDistance?: number,
-			rotationComment?: string,
-			additionalLines?: ExcludeStepperParameters<UserLine>,
+		renderUserStepperSection(
+			axis: PrinterAxis | Zod.infer<typeof PrinterRail>,
+			customization: UserStepperCustomization,
+			mode: 'defaults' | 'examples',
 		) {
 			const rail = typeof axis === 'object' ? axis : config.rails.find((r) => r.axis === axis);
 			if (rail == null) {
 				throw new Error(`No rail found for axis ${axis}`);
 			}
-			const dirComment = directionInverted
-				? `# Remove ! in front of pin name to reverse the direction of ${utils.getAxisStepperName(rail.axis)}`
-				: `# Add ! in front of pin name to reverse the direction of ${utils.getAxisStepperName(rail.axis)}`;
-
-			let extruderPinPrefix = '';
-			if (rail.axis === PrinterAxis.extruder || rail.axis === PrinterAxis.extruder1) {
-				extruderPinPrefix = utils.getExtruderPinPrefix(rail.axis);
+			const custom = customization[rail.axis];
+			const directionInverted = custom?.directionInverted ?? false;
+			const limits = custom != null && 'limits' in custom ? custom.limits : null;
+			const safeDistance = custom != null && 'safeDistance' in custom ? custom.safeDistance : undefined;
+			const additionalLines = custom?.additionalLines ?? [];
+			const controlled = additionalLines.find((l) => CONTROLLED_STEPPER_OPTIONS.test(l));
+			if (controlled != null) {
+				throw new Error(`"${controlled}" is rendered by RatOS and can't be an additional line of ${rail.axis}`);
 			}
-			const section = utils
-				.getMotorComments(rail, undefined, true)
-				.concat([
-					`[${utils.getAxisStepperName(rail.axis)}]`,
-					`dir_pin: ${directionInverted ? '!' : ''}${extruderPinPrefix}${utils.printerAxisToPinAliasPrefix(rail.axis)}_dir_pin ${dirComment}`,
-				]);
-			if (rail.axis === PrinterAxis.extruder || rail.axis === PrinterAxis.extruder1) {
-				const toolhead = utils.getToolhead(rail.axis);
-				if (toolhead == null) {
-					throw new Error(`No toolhead found for ${rail.axis}`);
-				}
-				section.push(
-					`rotation_distance: ${getExtruderRotationDistance(toolhead.getExtruder().id)} # ${
-						toolhead.getExtruder().title
-					} default`,
-				);
-			} else {
-				section.push(`rotation_distance: ${rail.rotationDistance} ${rotationComment ? `# ${rotationComment}` : ''}`);
-			}
-			if ([PrinterAxis.x, PrinterAxis.y, PrinterAxis.z].includes(rail.axis)) {
-				section.push(`homing_speed: ${utils.getAxisHomingSpeed(rail.axis)}`);
-			}
+			const stepperName = utils.getAxisStepperName(rail.axis);
+			const extruderAxis = rail.axis === PrinterAxis.extruder || rail.axis === PrinterAxis.extruder1 ? rail.axis : null;
+			const dirPin = `${directionInverted ? '!' : ''}${
+				extruderAxis != null ? utils.getExtruderPinPrefix(extruderAxis) : ''
+			}${utils.printerAxisToPinAliasPrefix(rail.axis)}_dir_pin`;
+			const limitLines: string[] = [];
 			if (limits) {
 				const marginMin = rail.axis !== PrinterAxis.y ? config.printer.bedMargin.x[0] : config.printer.bedMargin.y[0];
 				const marginMax = rail.axis !== PrinterAxis.y ? config.printer.bedMargin.x[1] : config.printer.bedMargin.y[1];
@@ -652,19 +632,53 @@ export const constructKlipperConfigHelpers = async (
 					([key, value]) => {
 						// Make sure that position_min is at least -5 to allow for probe calibration (and componensation functions).
 						// Very much dislike that this is necessary.
-						section.push(
+						limitLines.push(
 							`position_${key}: ${rail.axis === PrinterAxis.z && key === 'min' ? Math.min(value, -5) : value}`,
 						);
 					},
 				);
 			}
 			if (safeDistance) {
-				section.push(`safe_distance: ${safeDistance}`);
+				limitLines.push(`safe_distance: ${safeDistance}`);
 			}
-			if (additionalLines != null) {
-				section.push(...additionalLines);
+			const dirComment = directionInverted
+				? `# Uncomment and remove ! in front of the pin name to reverse the direction of ${stepperName}`
+				: `# Uncomment and add ! in front of the pin name to reverse the direction of ${stepperName}`;
+			const examples = [`dir_pin: ${dirPin} ${dirComment}`];
+			if (extruderAxis != null) {
+				const toolhead = utils.getToolhead(extruderAxis);
+				if (toolhead == null) {
+					throw new Error(`No toolhead found for ${rail.axis}`);
+				}
+				examples.push(
+					`rotation_distance: ${getExtruderRotationDistance(toolhead.getExtruder().id)} # ${
+						toolhead.getExtruder().title
+					} default`,
+				);
+			} else {
+				examples.push(
+					`rotation_distance: ${rail.rotationDistance} ${custom?.rotationComment ? `# ${custom.rotationComment}` : ''}`,
+				);
 			}
-			return section.join('\n') + '\n';
+			if ([PrinterAxis.x, PrinterAxis.y, PrinterAxis.z].includes(rail.axis)) {
+				examples.push(`homing_speed: ${utils.getAxisHomingSpeed(rail.axis)}`);
+			}
+			examples.push(...limitLines);
+			if (mode === 'defaults') {
+				// The same options without their explanations. All of them, also the ones RatOS.cfg has further up,
+				// so that they apply over any included file exactly as the lines in printer.cfg used to.
+				return [`[${stepperName}]`, ...examples.map((l) => l.split(' #')[0].trimEnd())].join('\n') + '\n';
+			}
+			return (
+				utils
+					.getMotorComments(rail, undefined, true)
+					.concat(
+						[`[${stepperName}]`],
+						examples.map((l) => `#${l.trimEnd()}`),
+						additionalLines,
+					)
+					.join('\n') + '\n'
+			);
 		},
 		renderDriverSections() {
 			const sections = config.rails.map((r) => {
