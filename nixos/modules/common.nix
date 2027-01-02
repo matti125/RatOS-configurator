@@ -348,11 +348,8 @@ in
     # A component (pkgs/moonraker/ratos_system.py) tells clients when the
     # cache offers another system, with a link to the configurator's System
     # page, where updating and going back happen.
-    services.moonraker.package = pkgs.moonraker.overrideAttrs (old: {
-      postPatch = (old.postPatch or "") + ''
-        cp ${../pkgs/moonraker/ratos_system.py} moonraker/components/ratos_system.py
-      '';
-    });
+    # The component is added to Moonraker in modules/peripherals.nix, with
+    # the timelapse component.
     services.moonraker.settings.ratos_system = { };
     systemd.services.moonraker.path = [
       ratosUpdate

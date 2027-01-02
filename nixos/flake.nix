@@ -156,6 +156,7 @@
             ./modules/common.nix
             ./modules/printer.nix
             ./modules/configurator.nix
+            ./modules/peripherals.nix
             boardModule
           ];
         };
@@ -171,6 +172,13 @@
       packages.aarch64-linux.ratos-configurator = mkConfigurator nixpkgs.legacyPackages.aarch64-linux;
       packages.aarch64-linux.mcu-firmware = mkMcuFirmware nixpkgs.legacyPackages.aarch64-linux;
       packages.aarch64-linux.ratos-flash = mkFlash nixpkgs.legacyPackages.aarch64-linux;
+      packages.aarch64-linux.camera-streamer =
+        nixpkgs.legacyPackages.aarch64-linux.callPackage ./pkgs/camera-streamer
+          { };
+      packages.aarch64-linux.crowsnest = nixpkgs.legacyPackages.aarch64-linux.callPackage ./pkgs/crowsnest { };
+      packages.aarch64-linux.moonraker-timelapse =
+        nixpkgs.legacyPackages.aarch64-linux.callPackage ./pkgs/moonraker-timelapse
+          { };
 
       # nix build .#images.pi5
       images = builtins.mapAttrs (_: machine: machine.config.system.build.sdImage) self.nixosConfigurations;

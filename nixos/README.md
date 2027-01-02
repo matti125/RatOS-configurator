@@ -253,7 +253,9 @@ Not done for Kalico:
 - **Beacon firmware update**: `ratos-beacon-update.service` runs
   `update_firmware.py` from the Beacon repository; the configurator starts
   it. Not tried with a Beacon connected.
-- **Moonraker extensions** (timelapse) are not included.
+- **Timelapse**: the moonraker-timelapse component is part of Moonraker and
+  switched on, and `timelapse.cfg` is linked into the config directory for
+  `printer.cfg` to include. Moonraker loads it; no timelapse was recorded.
 - **No run against a real MCU.** Tested only up to the point where Kalico
   starts, loads its config and fails to open the placeholder serial port. In
   the build container a config with `ratos_hybrid_corexy` kinematics and the
@@ -467,10 +469,22 @@ loader, no Wi-Fi, no Avahi), not on a board.
 
 ### Differences from the Raspberry Pi OS image
 
-- **Camera stack.** Not included. No crowsnest, ustreamer/camera-streamer or
-  libcamera tools; `camera_auto_detect=1` is set, so CSI cameras should be
-  detected by the kernel. `nixos-raspberrypi` packages `libcamera`, `libpisp`
-  and `rpicam-apps` for the vendor stack; crowsnest itself is not in nixpkgs.
+- **Camera stack.** crowsnest (its current Python version) runs the streamers
+  named in `crowsnest.conf`, which is written once and then belongs to the
+  user and the configurator. `ustreamer` comes from nixpkgs; `camera-streamer`
+  (needed for the VAOC view, which uses WebRTC) is built here
+  (`pkgs/camera-streamer`). nginx serves them at `/webcam/` to `/webcam4/`.
+  Checked on a Pi 5 with a USB camera and `ustreamer`: a snapshot is served
+  at `/webcam/`. Not checked: `camera-streamer` with a camera (crowsnest
+  refuses that mode on a Pi 5, which has no hardware encoder; it needs a
+  Pi 4), and CSI cameras, which crowsnest detects with `rpicam-hello`, not
+  installed here.
+- **Touchscreen.** KlipperScreen (0.4.5 from nixpkgs) runs alone on the
+  display in the `cage` kiosk compositor, where the Raspberry Pi OS image
+  uses an X server. `KlipperScreen.service` starts only when a display is
+  connected at that moment; after plugging one in, restart the service.
+  Checked on a Pi 5 with a display connected: it starts and reaches its main
+  menu according to its log. The picture and touch input were not looked at.
 - **Device tree settings.** SPI and I2C are enabled as on Raspberry Pi OS, and
   `i2c-dev` is loaded. Differences: the Raspberry Pi OS image applies
   `dtoverlay=disable-bt` to free the primary UART for an MCU and removes the
@@ -493,8 +507,7 @@ loader, no Wi-Fi, no Avahi), not on a board.
   of the exercise, and also the main thing the configurator's update path
   (Moonraker pulling a deployment branch, scripts editing system files) will
   have to be redesigned around. Moonraker's update manager is not configured.
-- **Not present at all:** the `ratos` CLI and update hooks, the camera stack,
-  KlipperScreen, timelapse, log rotation as RatOS sets it up, swap.
+- **Not present at all:** the `ratos` CLI and update hooks, log rotation as RatOS sets it up, swap.
 - **Test-rig settings** that must be revisited before anything is released:
   the well-known `pi` password and hotspot password, passwordless `sudo`,
   serial console enabled.
